@@ -1,0 +1,69 @@
+name: Build Lakshu Remote APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.0'
+          channel: 'stable'
+      - name: Rebuild clean Android v2 project with compatible Gradle
+        run: |
+          mkdir -p /tmp/lakshu_keep/xml
+          [ -f "android/app/src/main/AndroidManifest.xml" ] && cp android/app/src/main/AndroidManifest.xml /tmp/lakshu_keep/AndroidManifest.xml
+          [ -f "android/app/src/main/res/xml/network_security_config.xml" ] && cp android/app/src/main/res/xml/network_security_config.xml /tmp/lakshu_keep/xml/network_security_config.xml
+
+          rm -rf android
+          flutter create --platforms=android --org com.lakshu.remote --project-name lakshu_remote .
+
+          if [ -f "/tmp/lakshu_keep/AndroidManifest.xml" ]; then
+            cp /tmp/lakshu_keep/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+          fi
+          if [ -f "/tmp/lakshu_keep/xml/network_security_config.xml" ]; then
+            mkdir -p android/app/src/main/res/xml
+            cp /tmp/lakshu_keep/xml/network_security_config.xml android/app/src/main/res/xml/network_security_config.xml
+          fi
+
+          sed -i 's|distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-8.7-all.zip|' android/gradle/wrapper/gradle-wrapper.properties
+          if [ -f "android/settings.gradle" ]; then
+            sed -i 's/com.android.application" version "[^"]*"/com.android.application" version "8.3.2" apply false/' android/settings.gradle
+          fi
+
+          # FIX: "Cannot run Project.afterEvaluate(Closure) when the project is already evaluated"
+          # Replace root build.gradle with a clean one (no evaluationDependsOn / afterEvaluate hacks).
+          cat > android/build.gradle <<'GRADLE'
+          allprojects {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+
+          rootProject.buildDir = '../build'
+          subprojects {
+              project.buildDir = "${rootProject.buildDir}/${project.name}"
+          }
+
+          tasks.register("clean", Delete) {
+              delete rootProject.buildDir
+          }
+          GRADLE
+          sed -i 's/^          //' android/build.gradle
+          echo "---- android/build.gradle ----"; cat android/build.gradle
+      - run: flutter pub get
+      - run: flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lakshu-remote-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
