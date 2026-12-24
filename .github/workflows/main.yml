@@ -40,6 +40,12 @@ jobs:
             sed -i 's/com.android.application" version "[^"]*"/com.android.application" version "8.3.2" apply false/' android/settings.gradle
           fi
 
+          # FIX: Kotlin too old (1.7.x) for plugins -> bump to 1.9.22
+          if [ -f "android/settings.gradle" ]; then
+            sed -i 's/org.jetbrains.kotlin.android" version "[^"]*"/org.jetbrains.kotlin.android" version "1.9.22"/' android/settings.gradle
+            echo "---- settings.gradle ----"; cat android/settings.gradle
+          fi
+
           # FIX: "Cannot run Project.afterEvaluate(Closure) when the project is already evaluated"
           # Replace root build.gradle with a clean one (no evaluationDependsOn / afterEvaluate hacks).
           cat > android/build.gradle <<'GRADLE'
