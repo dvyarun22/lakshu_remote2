@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../models/studio_models.dart';
 import '../services/screen_coords.dart';
 import '../services/studio_controller.dart';
+import '../services/voice_command_router.dart';
 import '../theme/studio_theme.dart';
 import '../widgets/common_widgets.dart';
 
@@ -44,6 +45,7 @@ class _LiveScreenPageState extends State<LiveScreenPage> {
   String _lastActionLabel = '';
   Offset? _dragStartScene;
   Offset? _dragCurrentScene;
+  Offset? _lastTapForDouble;
 
   @override
   void initState() {
@@ -113,17 +115,12 @@ class _LiveScreenPageState extends State<LiveScreenPage> {
   Future<void> _sendTouch(Map<String, dynamic> payload, String label) async {
     try {
       await widget.ctrl.api.sendTouch(payload);
-      if (mounted) {
-        setState(() => _lastActionLabel = label);
-      }
-      // Grab a fresh frame quickly after user input
+      if (mounted) setState(() => _lastActionLabel = label);
       Future.delayed(const Duration(milliseconds: 180), () {
         if (mounted) _fetchFrame();
       });
     } catch (e) {
-      if (mounted) {
-        setState(() => _error = 'Touch failed: $e');
-      }
+      if (mounted) setState(() => _error = 'Touch failed: $e');
     }
   }
 
@@ -154,8 +151,143 @@ class _LiveScreenPageState extends State<LiveScreenPage> {
     }
   }
 
-  void _fitScreen() {
-    _transformCtrl.value = Matrix4.identity();
+  void _fitScreen() => _transformCtrl.value = Matrix4.identity();
+
+  Future<void> _openDictateAndFillSheet() async {
+    final ctrl = widget.ctrl;
+    final textCtrl = TextEditingController(text: ctrl.heardText);
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: StudioColors.surfaceElevated,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        return AnimatedBuilder(
+          animation: ctrl,
+          builder: (ctx, _) {
+            if (ctrl.listening && ctrl.heardText.isNotEmpty && textCtrl.text != ctrl.heardText) {
+              textCtrl.text = ctrl.heardText;
+              textCtrl.selection = TextSelection.fromPosition(
+                TextPosition(offset: textCtrl.text.length),
+              );
+            }
+            return Padding(
+              padding: EdgeInsets.fromLTRB(
+                18,
+                18,
+                18,
+                18 + MediaQuery.of(ctx).viewInsets.bottom,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const SectionHeader(
+                    title: 'Voice Type / Generative Fill',
+                    subtitle: 'First tap the prompt box on PC screen, then speak & send',
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: textCtrl,
+                    minLines: 2,
+                    maxLines: 4,
+                    decoration: const InputDecoration(
+                      hintText: 'e.g. temple sunset bokeh wedding background',
+                      labelText: 'Prompt / Text to type on PC',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: ctrl.listening ? StudioColors.danger : StudioColors.goldSoft,
+                            foregroundColor: ctrl.listening ? Colors.white : StudioColors.goldBright,
+                            side: BorderSide(
+                              color: ctrl.listening ? StudioColors.danger : StudioColors.borderGold,
+                            ),
+                          ),
+                          onPressed: () => ctrl.toggleListening(
+                            autoSendOnStop: false,
+                            onStoppedWithText: (txt) {
+                              textCtrl.text = txt;
+                            },
+                          ),
+                          icon: Icon(ctrl.listening ? Icons.stop_rounded : Icons.mic_rounded),
+                          label: Text(
+                            ctrl.listening
+                                ? 'STOP (${ctrl.formattedListenDuration})'
+                                : 'Start Mic',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton.outlined(
+                        tooltip: 'Clear text',
+                        onPressed: () {
+                          textCtrl.clear();
+                          ctrl.clearVoiceTranscript();
+                        },
+                        icon: const Icon(Icons.clear),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () async {
+                            final t = textCtrl.text.trim();
+                            if (t.isEmpty) return;
+                            Navigator.of(ctx).pop();
+                            await ctrl.typeTextOnPc(t, pressEnterAfter: false);
+                            Future.delayed(const Duration(milliseconds: 250), _fetchFrame);
+                          },
+                          icon: const Icon(Icons.keyboard_outlined, size: 18),
+                          label: const Text('Type Only'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: () async {
+                            final t = textCtrl.text.trim();
+                            if (t.isEmpty) return;
+                            Navigator.of(ctx).pop();
+                            await ctrl.typeTextOnPc(t, pressEnterAfter: true);
+                            Future.delayed(const Duration(milliseconds: 350), _fetchFrame);
+                          },
+                          icon: const Icon(Icons.auto_awesome, size: 18),
+                          label: const Text('Type + Generate'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  TextButton.icon(
+                    onPressed: () async {
+                      final t = textCtrl.text.trim();
+                      if (t.isEmpty) return;
+                      Navigator.of(ctx).pop();
+                      await ctrl.sendVoiceText(t, overrideMode: VoiceTargetMode.auto);
+                      Future.delayed(const Duration(milliseconds: 350), _fetchFrame);
+                    },
+                    icon: const Icon(Icons.record_voice_over, size: 16),
+                    label: const Text('Run as Smart Voice Command'),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+    textCtrl.dispose();
   }
 
   Future<void> _openStreamSettings() async {
@@ -408,7 +540,6 @@ class _LiveScreenPageState extends State<LiveScreenPage> {
                   ),
                 ),
               ),
-              // Subtle live indicator chip
               Positioned(
                 top: 8,
                 left: 8,
@@ -440,6 +571,22 @@ class _LiveScreenPageState extends State<LiveScreenPage> {
                   ),
                 ),
               ),
+              // Floating Voice / Generative Fill button directly on Live PC Screen
+              Positioned(
+                bottom: 12,
+                right: 12,
+                child: FloatingActionButton.extended(
+                  heroTag: 'live_voice_fab',
+                  backgroundColor: widget.ctrl.listening ? StudioColors.danger : StudioColors.gold,
+                  foregroundColor: widget.ctrl.listening ? Colors.white : const Color(0xFF141108),
+                  onPressed: _openDictateAndFillSheet,
+                  icon: Icon(widget.ctrl.listening ? Icons.stop_rounded : Icons.mic_rounded),
+                  label: Text(
+                    widget.ctrl.listening ? widget.ctrl.formattedListenDuration : 'Voice / Fill',
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ),
               if (_fullscreen)
                 Positioned(
                   top: 8,
@@ -456,8 +603,6 @@ class _LiveScreenPageState extends State<LiveScreenPage> {
       },
     );
   }
-
-  Offset? _lastTapForDouble;
 
   @override
   Widget build(BuildContext context) {
@@ -479,55 +624,57 @@ class _LiveScreenPageState extends State<LiveScreenPage> {
 
     return Column(
       children: [
-        // Top toolbar
+        // Top toolbar (clean, compact so pills don't clip)
         Container(
           color: StudioColors.surface,
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                IconButton(
-                  tooltip: _streaming ? 'Pause live feed' : 'Resume live feed',
-                  onPressed: () {
-                    setState(() => _streaming = !_streaming);
-                    _restartTimer();
-                  },
-                  icon: Icon(
-                    _streaming ? Icons.pause_circle_outline : Icons.play_circle_outline,
-                    color: _streaming ? StudioColors.goldBright : StudioColors.textSecondary,
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: Row(
+            children: [
+              IconButton(
+                tooltip: _streaming ? 'Pause live feed' : 'Resume live feed',
+                onPressed: () {
+                  setState(() => _streaming = !_streaming);
+                  _restartTimer();
+                },
+                icon: Icon(
+                  _streaming ? Icons.pause_circle_outline : Icons.play_circle_outline,
+                  color: _streaming ? StudioColors.goldBright : StudioColors.textSecondary,
+                ),
+              ),
+              IconButton(
+                tooltip: 'Fit screen',
+                onPressed: _fitScreen,
+                icon: const Icon(Icons.fit_screen, color: StudioColors.textPrimary),
+              ),
+              IconButton(
+                tooltip: 'Landscape lock',
+                onPressed: _toggleLandscape,
+                icon: Icon(
+                  Icons.screen_rotation_rounded,
+                  color: _landscapeLocked ? StudioColors.goldBright : StudioColors.textSecondary,
+                ),
+              ),
+              IconButton(
+                tooltip: 'Fullscreen',
+                onPressed: _toggleFullscreen,
+                icon: const Icon(Icons.fullscreen_rounded, color: StudioColors.textPrimary),
+              ),
+              IconButton(
+                tooltip: 'Stream settings',
+                onPressed: _openStreamSettings,
+                icon: const Icon(Icons.tune_rounded, color: StudioColors.gold),
+              ),
+              const Spacer(),
+              Flexible(
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: StatusPill(
+                    label: '${s.width}p • Q${s.quality}',
+                    color: StudioColors.gold,
                   ),
                 ),
-                IconButton(
-                  tooltip: 'Fit screen',
-                  onPressed: _fitScreen,
-                  icon: const Icon(Icons.fit_screen, color: StudioColors.textPrimary),
-                ),
-                IconButton(
-                  tooltip: 'Landscape lock',
-                  onPressed: _toggleLandscape,
-                  icon: Icon(
-                    Icons.screen_rotation_rounded,
-                    color: _landscapeLocked ? StudioColors.goldBright : StudioColors.textSecondary,
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Fullscreen',
-                  onPressed: _toggleFullscreen,
-                  icon: const Icon(Icons.fullscreen_rounded, color: StudioColors.textPrimary),
-                ),
-                IconButton(
-                  tooltip: 'Quality / interval / width',
-                  onPressed: _openStreamSettings,
-                  icon: const Icon(Icons.tune_rounded, color: StudioColors.gold),
-                ),
-                const SizedBox(width: 6),
-                StatusPill(
-                  label: '${s.width}px • Q${s.quality} • ${s.intervalMs}ms',
-                  color: StudioColors.gold,
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
         if (_error.isNotEmpty && _frameBytes != null)
@@ -535,9 +682,7 @@ class _LiveScreenPageState extends State<LiveScreenPage> {
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
             child: ErrorBanner(message: _error, onRetry: _fetchFrame),
           ),
-        // Main Live Screen canvas
         Expanded(child: _buildViewport()),
-        // Touch mode selector
         Container(
           color: StudioColors.surface,
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -553,7 +698,6 @@ class _LiveScreenPageState extends State<LiveScreenPage> {
             ],
           ),
         ),
-        // Keyboard shortcuts & Emergency Stop
         _buildShortcutsBar(),
       ],
     );
@@ -595,26 +739,43 @@ class _LiveScreenPageState extends State<LiveScreenPage> {
   Widget _buildShortcutsBar({bool compact = false}) {
     return Container(
       color: StudioColors.surfaceElevated,
-      padding: EdgeInsets.symmetric(horizontal: 10, vertical: compact ? 6 : 8),
+      padding: EdgeInsets.symmetric(horizontal: 8, vertical: compact ? 6 : 8),
       child: Row(
         children: [
-          _keyBtn('Ctrl+Z', () => _sendTouch({'type': 'hotkey', 'keys': ['ctrl', 'z']}, 'Ctrl+Z')),
-          const SizedBox(width: 6),
-          _keyBtn('Ctrl+S', () => _sendTouch({'type': 'hotkey', 'keys': ['ctrl', 's']}, 'Ctrl+S')),
-          const SizedBox(width: 6),
-          _keyBtn('F7', () => _sendTouch({'type': 'hotkey', 'keys': ['f7']}, 'F7 Layers')),
-          const SizedBox(width: 6),
           Expanded(
-            child: FilledButton.icon(
-              style: FilledButton.styleFrom(
-                backgroundColor: StudioColors.danger,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  _keyBtn('Ctrl+Z', () => _sendTouch({'type': 'hotkey', 'keys': ['ctrl', 'z']}, 'Ctrl+Z')),
+                  const SizedBox(width: 6),
+                  _keyBtn('Ctrl+S', () => _sendTouch({'type': 'hotkey', 'keys': ['ctrl', 's']}, 'Ctrl+S')),
+                  const SizedBox(width: 6),
+                  _keyBtn('Save As', () => _sendTouch({'type': 'hotkey', 'keys': ['ctrl', 'shift', 's']}, 'Ctrl+Shift+S')),
+                  const SizedBox(width: 6),
+                  _keyBtn('Save Copy', () => _sendTouch({'type': 'hotkey', 'keys': ['ctrl', 'alt', 's']}, 'Ctrl+Alt+S')),
+                  const SizedBox(width: 6),
+                  _keyBtn('F7', () => _sendTouch({'type': 'hotkey', 'keys': ['f7']}, 'F7 Layers')),
+                  const SizedBox(width: 6),
+                  _keyBtn('Enter', () => _sendTouch({'type': 'hotkey', 'keys': ['enter']}, 'Enter')),
+                  const SizedBox(width: 6),
+                  _keyBtn('Esc', () => _sendTouch({'type': 'hotkey', 'keys': ['esc']}, 'Esc')),
+                  const SizedBox(width: 6),
+                  _keyBtn('Alt+Tab', () => _sendTouch({'type': 'hotkey', 'keys': ['alt', 'tab']}, 'Alt+Tab')),
+                ],
               ),
-              onPressed: () => widget.ctrl.triggerEmergencyStop(),
-              icon: const Icon(Icons.stop_circle_outlined, size: 18),
-              label: const Text('STOP', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
             ),
+          ),
+          const SizedBox(width: 8),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: StudioColors.danger,
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+            ),
+            onPressed: () => widget.ctrl.triggerEmergencyStop(),
+            icon: const Icon(Icons.stop_circle_outlined, size: 18),
+            label: const Text('STOP', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
           ),
         ],
       ),
@@ -624,11 +785,11 @@ class _LiveScreenPageState extends State<LiveScreenPage> {
   Widget _keyBtn(String label, VoidCallback onTap) {
     return OutlinedButton(
       style: OutlinedButton.styleFrom(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
         minimumSize: Size.zero,
       ),
       onPressed: onTap,
-      child: Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+      child: Text(label, style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
     );
   }
 }

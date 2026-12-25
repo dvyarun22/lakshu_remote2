@@ -102,6 +102,8 @@ class UiPreferences {
   const UiPreferences({
     this.voiceLocale = 'ta_IN',
     this.ttsEnabled = true,
+    this.voiceManualStop = true,
+    this.voiceTargetMode = 'auto',
     this.compactCards = false,
     this.lastProjectId = '',
     this.lastPhotoFolder = '',
@@ -111,6 +113,8 @@ class UiPreferences {
 
   final String voiceLocale;
   final bool ttsEnabled;
+  final bool voiceManualStop;
+  final String voiceTargetMode;
   final bool compactCards;
   final String lastProjectId;
   final String lastPhotoFolder;
@@ -120,6 +124,8 @@ class UiPreferences {
   UiPreferences copyWith({
     String? voiceLocale,
     bool? ttsEnabled,
+    bool? voiceManualStop,
+    String? voiceTargetMode,
     bool? compactCards,
     String? lastProjectId,
     String? lastPhotoFolder,
@@ -129,6 +135,8 @@ class UiPreferences {
     return UiPreferences(
       voiceLocale: voiceLocale ?? this.voiceLocale,
       ttsEnabled: ttsEnabled ?? this.ttsEnabled,
+      voiceManualStop: voiceManualStop ?? this.voiceManualStop,
+      voiceTargetMode: voiceTargetMode ?? this.voiceTargetMode,
       compactCards: compactCards ?? this.compactCards,
       lastProjectId: lastProjectId ?? this.lastProjectId,
       lastPhotoFolder: lastPhotoFolder ?? this.lastPhotoFolder,
@@ -335,9 +343,11 @@ class VoiceResult {
     required this.replyTamil,
     this.replyEnglish = '',
     this.action = '',
+    this.actionId = '',
     this.jobId = '',
     this.requiresConfirmation = false,
     this.confirmId = '',
+    this.targetKey = '',
     this.confirmPrompt = '',
     this.usedLegacyFallback = false,
   });
@@ -347,28 +357,37 @@ class VoiceResult {
   final String replyTamil;
   final String replyEnglish;
   final String action;
+  final String actionId;
   final String jobId;
   final bool requiresConfirmation;
   final String confirmId;
+  final String targetKey;
   final String confirmPrompt;
   final bool usedLegacyFallback;
 
   factory VoiceResult.fromJson(Map<String, dynamic> j) {
     final okVal = j['ok'];
     final statusStr = (j['status'] ?? (okVal == false ? 'failed' : 'ok')).toString();
+    final lowerStatus = statusStr.toLowerCase();
     final ok = okVal is bool
         ? okVal
-        : (statusStr.toLowerCase() != 'error' && statusStr.toLowerCase() != 'failed');
+        : (lowerStatus != 'error' && lowerStatus != 'failed');
     final confirm = j['confirm'] is Map ? Map<String, dynamic>.from(j['confirm'] as Map) : null;
+    final needsConfirm = j['requires_confirmation'] == true ||
+        lowerStatus == 'confirm_required' ||
+        lowerStatus == 'needs_confirmation' ||
+        confirm != null;
     return VoiceResult(
       ok: ok,
       status: statusStr,
       replyTamil: (j['reply_tamil'] ?? j['reply'] ?? j['message'] ?? '').toString(),
       replyEnglish: (j['reply_en'] ?? j['message'] ?? '').toString(),
-      action: (j['action'] ?? j['command'] ?? '').toString(),
+      action: (j['action'] ?? j['command'] ?? j['action_id'] ?? '').toString(),
+      actionId: (j['action_id'] ?? j['action'] ?? j['command'] ?? '').toString(),
       jobId: (j['job_id'] ?? '').toString(),
-      requiresConfirmation: j['requires_confirmation'] == true || confirm != null,
+      requiresConfirmation: needsConfirm,
       confirmId: (j['confirm_id'] ?? confirm?['id'] ?? '').toString(),
+      targetKey: (j['target_key'] ?? confirm?['target_key'] ?? '').toString(),
       confirmPrompt: (j['confirm_prompt'] ?? confirm?['prompt'] ?? j['reply_tamil'] ?? '').toString(),
     );
   }

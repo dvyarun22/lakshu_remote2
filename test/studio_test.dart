@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:typed_data';
-import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,6 +11,8 @@ import 'package:lakshu_remote/services/api_client.dart';
 import 'package:lakshu_remote/services/screen_coords.dart';
 import 'package:lakshu_remote/services/storage_service.dart';
 import 'package:lakshu_remote/services/studio_controller.dart';
+import 'package:lakshu_remote/services/update_service.dart';
+import 'package:lakshu_remote/services/voice_command_router.dart';
 import 'package:lakshu_remote/services/voice_service.dart';
 
 class _MemoryStorage extends StorageService {
@@ -242,11 +243,125 @@ void main() {
     });
   });
 
+  group('VoiceCommandRouter', () {
+    test('routes Save As, Save a Copy, Generative Fill, Type Text, and OS hotkeys', () {
+      final saveCopy = VoiceCommandRouter.route('save as copy');
+      expect(saveCopy.kind, VoiceIntentKind.hotkey);
+      expect(saveCopy.keys, ['ctrl', 'alt', 's']);
+
+      final saveOrig = VoiceCommandRouter.route('shift control s save as original');
+      expect(saveOrig.kind, VoiceIntentKind.hotkey);
+      expect(saveOrig.keys, ['ctrl', 'shift', 's']);
+
+      final tamilSaveAs = VoiceCommandRouter.route('சேவ் அஸ்');
+      expect(tamilSaveAs.keys, ['ctrl', 'shift', 's']);
+
+      final fill = VoiceCommandRouter.route('Generative fill temple sunset bokeh background');
+      expect(fill.kind, VoiceIntentKind.generativeFill);
+      expect(fill.text, 'temple sunset bokeh background');
+      expect(fill.pressEnterAfter, isTrue);
+
+      final forcedFill = VoiceCommandRouter.route(
+        'warm floral stage lighting',
+        mode: VoiceTargetMode.generativeFill,
+      );
+      expect(forcedFill.kind, VoiceIntentKind.generativeFill);
+      expect(forcedFill.text, 'warm floral stage lighting');
+      expect(forcedFill.pressEnterAfter, isTrue);
+
+      final typeCmd = VoiceCommandRouter.route('type Wedding_Sheet_08');
+      expect(typeCmd.kind, VoiceIntentKind.typeText);
+      expect(typeCmd.text, 'Wedding_Sheet_08');
+      expect(typeCmd.pressEnterAfter, isFalse);
+
+      final layers = VoiceCommandRouter.route('layers panel open pannu');
+      expect(layers.keys, ['f7']);
+
+      final closeWin = VoiceCommandRouter.route('close window');
+      expect(closeWin.keys, ['alt', 'f4']);
+      expect(closeWin.requiresConfirmation, isTrue);
+
+      final studio = VoiceCommandRouter.route('8வது PSD Photoshop la open pannu');
+      expect(studio.kind, VoiceIntentKind.studioVoice);
+    });
+
+    test('deduplicates cumulative replays, repeated tails, and overlapping words', () {
+      expect(
+        VoiceCommandRouter.mergeTranscriptChunk('prompt to edit', 'prompt to edit la change'),
+        'prompt to edit la change',
+      );
+      expect(
+        VoiceCommandRouter.mergeTranscriptChunk(
+          'prompt to edit la change',
+          'change the cinematic background',
+        ),
+        'prompt to edit la change the cinematic background',
+      );
+      expect(
+        VoiceCommandRouter.mergeTranscriptChunk(
+          'change the cinematic background',
+          'background',
+        ),
+        'change the cinematic background',
+      );
+      expect(
+        VoiceCommandRouter.mergeTranscriptChunk(
+          'change the cinematic background',
+          'change the cinematic background',
+        ),
+        'change the cinematic background',
+      );
+    });
+  });
+
+  group('UpdateService', () {
+    test('detects newer GitHub Release build via version.json', () async {
+      final svc = UpdateService(
+        client: MockClient((req) async {
+          if (req.url.path.endsWith('/releases/latest')) {
+            return http.Response(
+              jsonEncode({
+                'tag_name': 'v0.3.12',
+                'body': 'New voice controls',
+                'assets': [
+                  {
+                    'name': 'app-release.apk',
+                    'browser_download_url': 'https://example.com/app-release.apk',
+                  },
+                  {
+                    'name': 'version.json',
+                    'browser_download_url': 'https://example.com/version.json',
+                  },
+                ],
+              }),
+              200,
+            );
+          }
+          if (req.url.path.endsWith('/version.json')) {
+            return http.Response(
+              jsonEncode({'version_name': '0.3.12', 'build_number': 12}),
+              200,
+            );
+          }
+          return http.Response('not found', 404);
+        }),
+      );
+
+      final info = await svc.checkForUpdate(currentBuild: 5, currentVersion: '0.3.5');
+      expect(info, isNotNull);
+      expect(info!.hasUpdate, isTrue);
+      expect(info.buildNumber, 12);
+      expect(info.versionName, '0.3.12');
+      expect(info.apkDownloadUrl, 'https://example.com/app-release.apk');
+    });
+  });
+
   group('Widget smoke test', () {
     testWidgets('renders Studio Pro home with preserved buttons and switches tabs', (tester) async {
       final ctrl = StudioController(
         storage: _MemoryStorage(),
         api: StudioApiClient(client: MockClient((_) async => http.Response('offline', 503))),
+        updater: UpdateService(client: MockClient((_) async => http.Response('{}', 404))),
       );
 
       await tester.pumpWidget(LakshuApp(controller: ctrl));
@@ -264,6 +379,7 @@ void main() {
       await tester.tap(find.text('Voice'));
       await tester.pumpAndSettle();
       expect(find.text('VOICE CONTROL'), findsOneWidget);
+      expect(find.text('Tap Once to Start Mic'), findsOneWidget);
       await tester.scrollUntilVisible(
         find.text('MANUAL COMMAND INPUT'),
         250,

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/studio_models.dart';
 import '../services/studio_controller.dart';
+import '../services/update_service.dart';
 import '../services/voice_service.dart';
 import '../theme/studio_theme.dart';
 import '../widgets/common_widgets.dart';
@@ -339,19 +340,77 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         const SizedBox(height: 14),
         StudioCard(
+          highlightGold: ctrl.availableUpdate?.hasUpdate == true,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const SectionHeader(title: 'About'),
+              const SectionHeader(
+                title: 'App Auto-Update & About',
+                subtitle: 'Checks GitHub Releases automatically on startup',
+              ),
               const SizedBox(height: 6),
               const KeyValueRow(label: 'App Name', value: 'THAANVI Mobile Studio Pro'),
               const KeyValueRow(label: 'Package ID', value: 'com.lakshu.remote'),
-              const KeyValueRow(label: 'Version', value: '0.2.0+2'),
+              const KeyValueRow(
+                label: 'Installed Ver',
+                value: 'v$kAppVersion (build $kAppBuildNumber)',
+              ),
               KeyValueRow(
                 label: 'API Mode',
                 value: ctrl.status.connected
                     ? (ctrl.status.legacyOnly ? 'Legacy (/ping, /cmd)' : 'Studio Pro REST API')
                     : 'Disconnected',
+              ),
+              if (ctrl.updateStatus.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  ctrl.updateStatus,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: ctrl.availableUpdate?.hasUpdate == true
+                        ? StudioColors.goldBright
+                        : StudioColors.textSecondary,
+                  ),
+                ),
+              ],
+              if (ctrl.downloadingUpdate) ...[
+                const SizedBox(height: 8),
+                LinearProgressIndicator(
+                  value: ctrl.updateProgress > 0 ? ctrl.updateProgress : null,
+                  color: StudioColors.goldBright,
+                  backgroundColor: StudioColors.surfaceHighest,
+                ),
+              ],
+              if (ctrl.updateError.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  ctrl.updateError,
+                  style: const TextStyle(color: StudioColors.danger, fontSize: 12),
+                ),
+              ],
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: ctrl.checkingUpdate || ctrl.downloadingUpdate
+                          ? null
+                          : () => ctrl.checkForUpdates(silent: false),
+                      icon: const Icon(Icons.refresh, size: 18),
+                      label: const Text('Check Updates'),
+                    ),
+                  ),
+                  if (ctrl.availableUpdate?.hasUpdate == true) ...[
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: ctrl.downloadingUpdate ? null : () => ctrl.installAvailableUpdate(),
+                        icon: const Icon(Icons.download_rounded, size: 18),
+                        label: const Text('Update Now'),
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ],
           ),

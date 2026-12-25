@@ -23,6 +23,64 @@ class HomeScreen extends StatelessWidget {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
         children: [
+          if (ctrl.availableUpdate != null && ctrl.availableUpdate!.hasUpdate) ...[
+            StudioCard(
+              highlightGold: true,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.system_update_rounded, color: StudioColors.goldBright),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'New Update Available: v${ctrl.availableUpdate!.versionName}',
+                          style: const TextStyle(
+                            color: StudioColors.goldBright,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 14,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (ctrl.updateStatus.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      ctrl.updateStatus,
+                      style: const TextStyle(color: StudioColors.textSecondary, fontSize: 12),
+                    ),
+                  ],
+                  if (ctrl.downloadingUpdate) ...[
+                    const SizedBox(height: 8),
+                    LinearProgressIndicator(
+                      value: ctrl.updateProgress > 0 ? ctrl.updateProgress : null,
+                      color: StudioColors.goldBright,
+                      backgroundColor: StudioColors.surfaceHighest,
+                    ),
+                  ],
+                  if (ctrl.updateError.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      ctrl.updateError,
+                      style: const TextStyle(color: StudioColors.danger, fontSize: 12),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: ctrl.downloadingUpdate ? null : () => ctrl.installAvailableUpdate(),
+                      icon: const Icon(Icons.download_rounded),
+                      label: Text(ctrl.downloadingUpdate ? 'Downloading...' : 'Update App Now'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
           // Branded connection status card
           StudioCard(
             highlightGold: connected,

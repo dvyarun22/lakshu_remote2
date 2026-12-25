@@ -127,12 +127,7 @@ class _JobQueueScreenState extends State<JobQueueScreen> {
                       destructive: true,
                     );
                     if (ok) {
-                      await ctrl.runStudioAction(
-                        action: 'cancel_job',
-                        label: 'Cancel Job',
-                        params: {'job_id': job.id},
-                      );
-                      ctrl.loadJobs();
+                      await ctrl.cancelJob(job.id);
                     }
                   },
                 ),
@@ -153,12 +148,7 @@ class _JobQueueScreenState extends State<JobQueueScreen> {
                 child: _JobCard(
                   job: job,
                   onRetry: () async {
-                    await ctrl.runStudioAction(
-                      action: 'retry_job',
-                      label: 'Retry Job',
-                      params: {'job_id': job.id},
-                    );
-                    ctrl.loadJobs();
+                    await ctrl.retryJob(job.id);
                   },
                 ),
               ),
