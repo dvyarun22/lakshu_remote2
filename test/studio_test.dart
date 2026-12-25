@@ -284,6 +284,34 @@ void main() {
       final studio = VoiceCommandRouter.route('8வது PSD Photoshop la open pannu');
       expect(studio.kind, VoiceIntentKind.studioVoice);
     });
+
+    test('deduplicates cumulative replays, repeated tails, and overlapping words', () {
+      expect(
+        VoiceCommandRouter.mergeTranscriptChunk('prompt to edit', 'prompt to edit la change'),
+        'prompt to edit la change',
+      );
+      expect(
+        VoiceCommandRouter.mergeTranscriptChunk(
+          'prompt to edit la change',
+          'change the cinematic background',
+        ),
+        'prompt to edit la change the cinematic background',
+      );
+      expect(
+        VoiceCommandRouter.mergeTranscriptChunk(
+          'change the cinematic background',
+          'background',
+        ),
+        'change the cinematic background',
+      );
+      expect(
+        VoiceCommandRouter.mergeTranscriptChunk(
+          'change the cinematic background',
+          'change the cinematic background',
+        ),
+        'change the cinematic background',
+      );
+    });
   });
 
   group('UpdateService', () {

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../services/studio_controller.dart';
 import '../services/voice_command_router.dart';
@@ -260,6 +261,16 @@ class _VoiceControlScreenState extends State<VoiceControlScreen> {
                   spacing: 8,
                   runSpacing: 6,
                   children: [
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: ctrl.heardText));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Copied recognized text')),
+                        );
+                      },
+                      icon: const Icon(Icons.copy_rounded, size: 16),
+                      label: const Text('Copy'),
+                    ),
                     OutlinedButton.icon(
                       onPressed: busy ? null : () => ctrl.typeTextOnPc(ctrl.heardText, pressEnterAfter: false),
                       icon: const Icon(Icons.keyboard_outlined, size: 16),

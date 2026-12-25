@@ -56,6 +56,8 @@ class StudioController extends ChangeNotifier {
   bool listening = false;
   bool _manualStopRequested = false;
   bool _restartingListen = false;
+  int _listenChunkId = 0;
+  bool _chunkFinalized = false;
   String _committedTranscript = '';
   String _activeChunk = '';
   int listenSeconds = 0;
@@ -529,11 +531,7 @@ class StudioController extends ChangeNotifier {
   }
 
   String _composeTranscript() {
-    final a = _committedTranscript.trim();
-    final b = _activeChunk.trim();
-    if (a.isEmpty) return b;
-    if (b.isEmpty) return a;
-    return '$a $b';
+    return VoiceCommandRouter.mergeTranscriptChunk(_committedTranscript, _activeChunk);
   }
 
   void _commitActiveChunk() {
@@ -561,6 +559,7 @@ class StudioController extends ChangeNotifier {
 
     voiceError = '';
     _manualStopRequested = false;
+    _chunkFinalized = false;
     _committedTranscript = '';
     _activeChunk = '';
     heardText = '';
@@ -575,7 +574,7 @@ class StudioController extends ChangeNotifier {
             lower.contains('busy');
         if (prefs.voiceManualStop && !_manualStopRequested && listening && transient) {
           _commitActiveChunk();
-          _scheduleRestartListen();
+          _scheduleRestartListen(delayMs: 420);
           return;
         }
         if (!transient) {
@@ -591,7 +590,7 @@ class StudioController extends ChangeNotifier {
         if ((s == 'done' || s == 'notListening') && listening && !_manualStopRequested) {
           if (prefs.voiceManualStop) {
             _commitActiveChunk();
-            _scheduleRestartListen();
+            _scheduleRestartListen(delayMs: 420);
           } else {
             _finishAutoListen(overrideMode: overrideMode, onStoppedWithText: onStoppedWithText);
           }
@@ -618,19 +617,24 @@ class StudioController extends ChangeNotifier {
   Future<void> _startListenChunk() async {
     if (!listening || _manualStopRequested) return;
     _restartingListen = false;
+    _chunkFinalized = false;
+    final chunkId = ++_listenChunkId;
     try {
       await voice.listen(
         localeId: prefs.voiceLocale,
         continuous: prefs.voiceManualStop,
         onResult: (words, isFinal) {
+          if (chunkId != _listenChunkId) return; // Ignore stale callbacks from previous chunk
           if (!listening && _manualStopRequested) return;
+          if (_chunkFinalized && !isFinal) return;
           _activeChunk = words;
           heardText = _composeTranscript();
           notifyListeners();
           if (isFinal) {
+            _chunkFinalized = true;
             _commitActiveChunk();
             if (prefs.voiceManualStop && !_manualStopRequested) {
-              _scheduleRestartListen();
+              _scheduleRestartListen(delayMs: 420);
             } else if (!prefs.voiceManualStop && heardText.trim().isNotEmpty) {
               _finishAutoListen();
             }
@@ -639,12 +643,12 @@ class StudioController extends ChangeNotifier {
       );
     } catch (_) {
       if (prefs.voiceManualStop && !_manualStopRequested && listening) {
-        _scheduleRestartListen(delayMs: 500);
+        _scheduleRestartListen(delayMs: 600);
       }
     }
   }
 
-  void _scheduleRestartListen({int delayMs = 260}) {
+  void _scheduleRestartListen({int delayMs = 420}) {
     if (_manualStopRequested || !listening || _restartingListen) return;
     _restartingListen = true;
     _restartTimer?.cancel();

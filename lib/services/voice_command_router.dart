@@ -35,6 +35,63 @@ class VoiceIntent {
 class VoiceCommandRouter {
   VoiceCommandRouter._();
 
+  /// Merges a new Android SpeechRecognizer chunk into the committed transcript
+  /// without duplicating overlapping words, repeated tails, or cumulative replays.
+  static String mergeTranscriptChunk(String committed, String incoming) {
+    final base = committed.trim();
+    final next = incoming.trim();
+    if (base.isEmpty) return next;
+    if (next.isEmpty) return base;
+
+    final baseWords = base.split(RegExp(r'\s+'));
+    final nextWords = next.split(RegExp(r'\s+'));
+    final baseNorm = baseWords.map((w) => w.toLowerCase()).toList();
+    final nextNorm = nextWords.map((w) => w.toLowerCase()).toList();
+
+    // Case 1: Incoming chunk is a full cumulative replay starting with base.
+    if (nextNorm.length >= baseNorm.length &&
+        _sliceEquals(nextNorm, 0, baseNorm, 0, baseNorm.length)) {
+      return next;
+    }
+
+    // Case 2: Incoming chunk is already at the end of base (stale duplicate final).
+    if (baseNorm.length >= nextNorm.length &&
+        _sliceEquals(
+          baseNorm,
+          baseNorm.length - nextNorm.length,
+          nextNorm,
+          0,
+          nextNorm.length,
+        )) {
+      return base;
+    }
+
+    // Case 3: Word-level suffix/prefix overlap (e.g. "la change" + "change the bg").
+    final maxOverlap = baseNorm.length < nextNorm.length ? baseNorm.length : nextNorm.length;
+    for (var k = maxOverlap; k > 0; k--) {
+      if (_sliceEquals(baseNorm, baseNorm.length - k, nextNorm, 0, k)) {
+        final tail = nextWords.sublist(k);
+        if (tail.isEmpty) return base;
+        return '$base ${tail.join(' ')}';
+      }
+    }
+
+    return '$base $next';
+  }
+
+  static bool _sliceEquals(
+    List<String> a,
+    int aStart,
+    List<String> b,
+    int bStart,
+    int length,
+  ) {
+    for (var i = 0; i < length; i++) {
+      if (a[aStart + i] != b[bStart + i]) return false;
+    }
+    return true;
+  }
+
   static const Map<VoiceTargetMode, String> modeLabels = {
     VoiceTargetMode.auto: 'Auto (PC + Studio)',
     VoiceTargetMode.generativeFill: 'Generative Fill',
