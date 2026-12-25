@@ -71,12 +71,15 @@ class StudioApiClient {
 
   /// Resolves a thumbnail/image path returned by the server (relative or absolute).
   Uri? resolveMediaUri(String rawUrl) {
-    if (rawUrl.trim().isEmpty) return null;
-    if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) {
-      return Uri.tryParse(rawUrl);
+    final clean = rawUrl.trim();
+    if (clean.isEmpty) return null;
+    if (clean.startsWith('http://') || clean.startsWith('https://')) {
+      return Uri.tryParse(clean);
     }
-    if (_config.activeBaseUrl.isEmpty) return null;
-    return resolveUri(rawUrl);
+    final base = _config.activeBaseUrl;
+    if (base.isEmpty) return null;
+    final normalized = clean.startsWith('/') ? clean : '/$clean';
+    return Uri.tryParse('$base$normalized');
   }
 
   /// Checks `GET /api/status` first, falling back honestly to legacy `GET /ping`.

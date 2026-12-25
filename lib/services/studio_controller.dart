@@ -441,6 +441,41 @@ class StudioController extends ChangeNotifier {
             );
       }
 
+      if (intent.kind == VoiceIntentKind.studioAction) {
+        _busyKeys.remove('voice');
+        bool ok = false;
+        if (intent.actionName == 'emergency_stop') {
+          await triggerEmergencyStop();
+          ok = true;
+        } else if (intent.actionName == 'place_selected_or_default') {
+          if (selectedPhotoIds.isNotEmpty) {
+            ok = await sendSelectedPhotosToPhotoshop();
+          } else {
+            ok = await runLegacyCommand('place', 'Place in PS', text: clean);
+          }
+        } else {
+          ok = await runStudioAction(
+            action: intent.actionName,
+            label: intent.label,
+            allowLegacyFallback: intent.allowLegacyFallback,
+            legacyCommand: intent.actionName,
+            isPhotoshopEdit: true,
+          );
+        }
+        final result = VoiceResult(
+          ok: ok,
+          status: ok ? 'ok:${intent.actionName}' : 'failed:${intent.actionName}',
+          replyTamil: ok ? intent.replyTamil : statusBanner,
+          action: intent.label,
+        );
+        lastVoiceResult = result;
+        voiceStatusText = ok ? 'Done: ${intent.label}' : 'Failed: ${intent.label}';
+        if (ok && prefs.ttsEnabled && intent.replyTamil.isNotEmpty) {
+          await voice.speakTamil(intent.replyTamil);
+        }
+        return result;
+      }
+
       // Studio / custom voice command -> PC server POST /voice
       final result = await api.sendVoice(clean, locale: prefs.voiceLocale);
       lastVoiceResult = result;
@@ -826,7 +861,12 @@ class StudioController extends ChangeNotifier {
     return photos.where((p) => selectedPhotoIds.contains(p.id)).toList();
   }
 
-  Future<bool> sendSelectedPhotosToPhotoshop() async {
+  Future<bool> sendSelectedPhotosToPhotoshop({PsdItem? targetPsd}) async {
+    final psd = targetPsd ?? selectedPsd;
+    if (targetPsd != null) {
+      selectedPsd = targetPsd;
+      notifyListeners();
+    }
     final refs = selectedPhotos.map((p) => p.path).toList();
     if (refs.isEmpty) {
       setBanner('Select at least one photo first.', error: true);
@@ -834,11 +874,39 @@ class StudioController extends ChangeNotifier {
     }
     return runStudioAction(
       action: 'place_photos',
-      label: 'Place ${refs.length} photo(s) in PS',
+      label: psd != null
+          ? 'Place ${refs.length} photo(s) in ${psd.filename}'
+          : 'Place ${refs.length} photo(s) in PS',
       params: {
         'photos': refs,
+        'photo_paths': refs,
+        'paths': refs,
+        'photo_count': refs.length,
+        'partial_fill': true,
+        'allow_fewer_photos': true,
         'ending_numbers': selectedPhotos.map((p) => p.displayEnding).where((s) => s.isNotEmpty).toList(),
-        if (selectedPsd != null) 'psd': selectedPsd!.path,
+        if (psd != null) ...{
+          'psd': psd.path,
+          'psd_path': psd.path,
+          'path': psd.path,
+          'filename': psd.filename,
+        },
+      },
+      isPhotoshopEdit: true,
+    );
+  }
+
+  Future<bool> openPsd(PsdItem psd) async {
+    selectedPsd = psd;
+    notifyListeners();
+    return runStudioAction(
+      action: 'open_psd',
+      label: 'Open ${psd.filename}',
+      params: {
+        'psd': psd.path,
+        'psd_path': psd.path,
+        'path': psd.path,
+        'filename': psd.filename,
       },
       isPhotoshopEdit: true,
     );

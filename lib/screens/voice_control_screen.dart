@@ -281,6 +281,16 @@ class _VoiceControlScreenState extends State<VoiceControlScreen> {
                       icon: const Icon(Icons.auto_awesome, size: 16),
                       label: const Text('Gen Fill + Enter'),
                     ),
+                    OutlinedButton.icon(
+                      onPressed: busy ? null : () => ctrl.runLegacyCommand('build_all', 'Build All Sheets'),
+                      icon: const Icon(Icons.grid_view_rounded, size: 16),
+                      label: const Text('Build All'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: busy ? null : () => ctrl.runLegacyCommand('one_click', 'One-Click Album'),
+                      icon: const Icon(Icons.bolt_rounded, size: 16),
+                      label: const Text('One-Click Album'),
+                    ),
                   ],
                 ),
               ],

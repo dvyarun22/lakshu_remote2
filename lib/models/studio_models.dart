@@ -237,14 +237,18 @@ class PhotoItem {
 
   factory PhotoItem.fromJson(Map<String, dynamic> j, {String defaultCategory = 'traditional'}) {
     final filename = (j['filename'] ?? j['name'] ?? '').toString();
-    final path = (j['path'] ?? j['ref'] ?? j['id'] ?? filename).toString();
+    final path = (j['full_path'] ?? j['file_path'] ?? j['abs_path'] ?? j['path'] ?? j['ref'] ?? j['id'] ?? filename).toString();
+    final rawThumb = (j['thumbnail_url'] ?? j['thumb_url'] ?? j['thumbnail'] ?? j['thumb'] ?? j['preview_url'] ?? '').toString().trim();
+    final effectiveThumb = rawThumb.isNotEmpty
+        ? rawThumb
+        : (path.isNotEmpty ? '/api/thumb?path=${Uri.encodeQueryComponent(path)}' : '');
     return PhotoItem(
       id: (j['id'] ?? j['ref'] ?? path).toString(),
       filename: filename,
       path: path,
-      category: (j['category'] ?? j['type'] ?? defaultCategory).toString().toLowerCase(),
+      category: (j['category'] ?? j['kind'] ?? j['type'] ?? defaultCategory).toString().toLowerCase(),
       endingNumber: (j['ending_number'] ?? j['ending'] ?? j['number'] ?? '').toString(),
-      thumbnailUrl: (j['thumbnail_url'] ?? j['thumbnail'] ?? '').toString(),
+      thumbnailUrl: effectiveThumb,
       folder: (j['folder'] ?? '').toString(),
     );
   }
@@ -271,15 +275,28 @@ class PsdItem {
 
   factory PsdItem.fromJson(Map<String, dynamic> j) {
     final filename = (j['filename'] ?? j['name'] ?? '').toString();
-    final path = (j['path'] ?? j['ref'] ?? j['id'] ?? filename).toString();
+    final path = (j['full_path'] ?? j['file_path'] ?? j['abs_path'] ?? j['path'] ?? j['ref'] ?? j['id'] ?? filename).toString();
+    final rawThumb = (j['thumbnail_url'] ?? j['thumb_url'] ?? j['thumbnail'] ?? j['thumb'] ?? j['preview_url'] ?? '').toString().trim();
+    final effectiveThumb = rawThumb.isNotEmpty
+        ? rawThumb
+        : (path.isNotEmpty ? '/api/thumb?path=${Uri.encodeQueryComponent(path)}' : '');
+    final rawFrames = j['frame_count'] ??
+        j['frames'] ??
+        j['mask_count'] ??
+        j['masks'] ??
+        j['slots'] ??
+        j['placeholders'] ??
+        j['max_photos'] ??
+        j['photo_count'];
+    final frameCount = rawFrames is List ? rawFrames.length : _asInt(rawFrames);
     return PsdItem(
       id: (j['id'] ?? j['ref'] ?? path).toString(),
       filename: filename,
       path: path,
       albumSize: (j['album_size'] ?? j['size'] ?? '').toString(),
-      frameCount: _asInt(j['frame_count'] ?? j['frames'] ?? j['mask_count']),
+      frameCount: frameCount,
       folder: (j['folder'] ?? j['folder_name'] ?? '').toString(),
-      thumbnailUrl: (j['thumbnail_url'] ?? j['thumbnail'] ?? '').toString(),
+      thumbnailUrl: effectiveThumb,
     );
   }
 }
