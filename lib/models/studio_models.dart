@@ -279,7 +279,7 @@ class PsdItem {
     final rawThumb = (j['thumbnail_url'] ?? j['thumb_url'] ?? j['thumbnail'] ?? j['thumb'] ?? j['preview_url'] ?? '').toString().trim();
     final effectiveThumb = rawThumb.isNotEmpty
         ? rawThumb
-        : (path.isNotEmpty ? '/api/thumb?path=${Uri.encodeQueryComponent(path)}' : '');
+        : (path.isNotEmpty ? '/api/thumb?path=${Uri.encodeQueryComponent(path)}&max_side=1200' : '');
     final rawFrames = j['frame_count'] ??
         j['frames'] ??
         j['mask_count'] ??

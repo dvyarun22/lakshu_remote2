@@ -473,7 +473,14 @@ def _build_handler(
 
             if path == "/api/thumb":
                 fpath = (qs.get("path") or [""])[0]
-                res = engine.get_thumbnail_jpeg(fpath, max_side=320)
+                raw_max = (qs.get("max_side") or qs.get("size") or [""])[0]
+                default_side = 960 if fpath.lower().endswith(".psd") else 360
+                try:
+                    max_side = int(raw_max) if raw_max else default_side
+                except ValueError:
+                    max_side = default_side
+                max_side = max(120, min(1600, max_side))
+                res = engine.get_thumbnail_jpeg(fpath, max_side=max_side)
                 if not res:
                     return self._send_json(404, {"status": "error", "error": "Thumbnail not available."})
                 return self._send_bytes(200, res[0], res[1], no_cache=True)

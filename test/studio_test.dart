@@ -18,6 +18,7 @@ import 'package:lakshu_remote/services/voice_service.dart';
 class _MemoryStorage extends StorageService {
   ConnectionConfig _cfg = const ConnectionConfig();
   UiPreferences _prefs = const UiPreferences();
+  Set<String> _hidden = {};
 
   @override
   Future<ConnectionConfig> loadConnectionConfig() async => _cfg;
@@ -33,6 +34,14 @@ class _MemoryStorage extends StorageService {
   @override
   Future<void> saveUiPreferences(UiPreferences p) async {
     _prefs = p;
+  }
+
+  @override
+  Future<Set<String>> loadHiddenPhotoPaths() async => Set<String>.from(_hidden);
+
+  @override
+  Future<void> saveHiddenPhotoPaths(Set<String> paths) async {
+    _hidden = Set<String>.from(paths);
   }
 }
 
@@ -387,6 +396,71 @@ void main() {
       expect(info.buildNumber, 12);
       expect(info.versionName, '0.3.12');
       expect(info.apkDownloadUrl, 'https://example.com/app-release.apk');
+    });
+  });
+
+  group('Priority order & auto-hide', () {
+    test('preserves tap order, sends exact PSD partial-fill params, hides used photos, and supports unhide', () async {
+      Map<String, dynamic>? sentBody;
+      final memStorage = _MemoryStorage();
+      final ctrl = StudioController(
+        storage: memStorage,
+        api: StudioApiClient(
+          client: MockClient((req) async {
+            if (req.url.path == '/action') {
+              sentBody = jsonDecode(req.body) as Map<String, dynamic>;
+              return http.Response(jsonEncode({'status': 'ok', 'message': 'Placed'}), 200);
+            }
+            return http.Response('{}', 200);
+          }),
+        ),
+        updater: UpdateService(client: MockClient((_) async => http.Response('{}', 404))),
+      );
+      ctrl.api.updateConfig(const ConnectionConfig(tailscaleIp: '100.91.181.8', port: 8765, token: '1234'));
+
+      final p1 = const PhotoItem(id: '1', filename: 'SEL01.JPG', path: r'E:\P\SEL01.JPG', category: 'traditional');
+      final p2 = const PhotoItem(id: '2', filename: 'SEL02.JPG', path: r'E:\P\SEL02.JPG', category: 'traditional');
+      final p3 = const PhotoItem(id: '3', filename: 'SEL03.JPG', path: r'E:\P\SEL03.JPG', category: 'candid');
+      ctrl.photos = [p1, p2, p3];
+
+      // Pick in intentional order: 3rd -> 1st -> 2nd
+      ctrl.togglePhotoSelection('3');
+      ctrl.togglePhotoSelection('1');
+      ctrl.togglePhotoSelection('2');
+      expect(ctrl.selectionOrderOf('3'), 1);
+      expect(ctrl.selectionOrderOf('1'), 2);
+      expect(ctrl.selectionOrderOf('2'), 3);
+      expect(ctrl.selectedPhotos.map((p) => p.id).toList(), ['3', '1', '2']);
+
+      final target = const PsdItem(id: 'psd8', filename: '008.psd', path: r'E:\PSD\008.psd', frameCount: 8);
+      final ok = await ctrl.sendSelectedPhotosToPhotoshop(targetPsd: target);
+      expect(ok, isTrue);
+
+      final params = Map<String, dynamic>.from(sentBody!['params'] as Map);
+      expect(params['photos'], [r'E:\P\SEL03.JPG', r'E:\P\SEL01.JPG', r'E:\P\SEL02.JPG']);
+      expect(params['order'], [1, 2, 3]);
+      expect(params['priority_order'], isTrue);
+      expect(params['partial_fill'], isTrue);
+      expect(params['leave_remaining_empty'], isTrue);
+      expect(params['exact_psd_only'], isTrue);
+      expect(params['psd_path'], r'E:\PSD\008.psd');
+
+      // Placed photos must now be auto-hidden and selection cleared
+      expect(ctrl.selectedPhotoIds, isEmpty);
+      expect(ctrl.isPhotoHidden(p1), isTrue);
+      expect(ctrl.isPhotoHidden(p2), isTrue);
+      expect(ctrl.isPhotoHidden(p3), isTrue);
+      expect(ctrl.hiddenPhotosCount, 3);
+      expect((await memStorage.loadHiddenPhotoPaths()).length, 3);
+
+      // Unhide single photo & unhide all
+      await ctrl.unhidePhoto(p2);
+      expect(ctrl.isPhotoHidden(p2), isFalse);
+      expect(ctrl.hiddenPhotosCount, 2);
+
+      await ctrl.unhideAllPhotos();
+      expect(ctrl.hiddenPhotosCount, 0);
+      expect(ctrl.isPhotoHidden(p1), isFalse);
     });
   });
 

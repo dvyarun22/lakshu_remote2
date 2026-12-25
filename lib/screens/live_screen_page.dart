@@ -507,9 +507,12 @@ class _LiveScreenPageState extends State<LiveScreenPage> {
                               _sendTouch(
                                 {
                                   'type': 'drag',
+                                  'x': start.nx,
+                                  'y': start.ny,
+                                  'x2': end.nx,
+                                  'y2': end.ny,
                                   'from': start.toPayload(),
                                   'to': end.toPayload(),
-                                  ...end.toPayload(),
                                 },
                                 'drag → (${(end.nx * 100).round()}%, ${(end.ny * 100).round()}%)',
                               );

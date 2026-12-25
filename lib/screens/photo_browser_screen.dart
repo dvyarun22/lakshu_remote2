@@ -43,7 +43,12 @@ class _PhotoBrowserScreenState extends State<PhotoBrowserScreen> {
         .where((s) => s.isNotEmpty)
         .toList();
 
+    final hiddenCountTotal = ctrl.hiddenPhotosCount;
     final visible = ctrl.photos.where((p) {
+      final hidden = ctrl.isPhotoHidden(p);
+      if (hidden && !ctrl.showHiddenPhotos) {
+        return false;
+      }
       if (ctrl.photoCategory != 'all' && p.category != ctrl.photoCategory) {
         return false;
       }
@@ -110,7 +115,40 @@ class _PhotoBrowserScreenState extends State<PhotoBrowserScreen> {
                     _catChip('traditional', 'Traditional'),
                     const SizedBox(width: 6),
                     _catChip('candid', 'Candid'),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 8),
+                    FilterChip(
+                      avatar: Icon(
+                        ctrl.showHiddenPhotos ? Icons.visibility : Icons.visibility_off,
+                        size: 16,
+                        color: ctrl.showHiddenPhotos ? const Color(0xFF141108) : StudioColors.textSecondary,
+                      ),
+                      label: Text('Hidden ($hiddenCountTotal)'),
+                      selected: ctrl.showHiddenPhotos,
+                      selectedColor: StudioColors.warning,
+                      labelStyle: TextStyle(
+                        color: ctrl.showHiddenPhotos ? const Color(0xFF141108) : StudioColors.textPrimary,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 12,
+                      ),
+                      onSelected: (val) => ctrl.toggleShowHiddenPhotos(val),
+                    ),
+                    if (ctrl.showHiddenPhotos && hiddenCountTotal > 0) ...[
+                      const SizedBox(width: 6),
+                      TextButton.icon(
+                        onPressed: () async {
+                          final ok = await showStudioConfirmDialog(
+                            context,
+                            title: 'Unhide All Used Photos?',
+                            message: 'Restore all $hiddenCountTotal hidden/used photo(s) back into the browser?',
+                            confirmLabel: 'Unhide All',
+                          );
+                          if (ok) ctrl.unhideAllPhotos();
+                        },
+                        icon: const Icon(Icons.restore, size: 16),
+                        label: const Text('Unhide All'),
+                      ),
+                    ],
+                    const SizedBox(width: 8),
                     StatusPill(
                       label: '${ctrl.selectedPhotoIds.length} Selected',
                       color: ctrl.selectedPhotoIds.isNotEmpty ? StudioColors.goldBright : StudioColors.textMuted,
@@ -160,12 +198,20 @@ class _PhotoBrowserScreenState extends State<PhotoBrowserScreen> {
           child: visible.isEmpty
               ? EmptyStateBox(
                   icon: Icons.photo_library_outlined,
-                  title: ctrl.loadingPhotos ? 'Loading Photos...' : 'No Photos Found',
+                  title: ctrl.loadingPhotos
+                      ? 'Loading Photos...'
+                      : (hiddenCountTotal > 0 && !ctrl.showHiddenPhotos
+                          ? 'All Matching Photos Are Hidden (Used)'
+                          : 'No Photos Found'),
                   message: ctrl.photosError.isNotEmpty
                       ? 'Fix the PC connection or endpoint above to browse photos.'
-                      : 'Tap Refresh to load photos from GET /api/photos, or adjust your search filter.',
-                  actionLabel: 'Refresh Photos',
-                  onAction: () => ctrl.loadPhotos(),
+                      : (hiddenCountTotal > 0 && !ctrl.showHiddenPhotos
+                          ? 'Tap the "Hidden ($hiddenCountTotal)" toggle above to show used photos again.'
+                          : 'Tap Refresh to load photos from GET /api/photos, or adjust your search filter.'),
+                  actionLabel: hiddenCountTotal > 0 && !ctrl.showHiddenPhotos ? 'Show Hidden' : 'Refresh Photos',
+                  onAction: () => hiddenCountTotal > 0 && !ctrl.showHiddenPhotos
+                      ? ctrl.toggleShowHiddenPhotos(true)
+                      : ctrl.loadPhotos(),
                 )
               : GridView.builder(
                   padding: const EdgeInsets.fromLTRB(12, 12, 12, 92),
@@ -173,114 +219,157 @@ class _PhotoBrowserScreenState extends State<PhotoBrowserScreen> {
                     crossAxisCount: wide ? 4 : 3,
                     crossAxisSpacing: 8,
                     mainAxisSpacing: 8,
-                    childAspectRatio: 0.78,
+                    childAspectRatio: 0.74,
                   ),
                   itemCount: visible.length,
                   itemBuilder: (_, idx) {
                     final photo = visible[idx];
-                    final selected = ctrl.selectedPhotoIds.contains(photo.id);
-                    return GestureDetector(
-                      onTap: () => ctrl.togglePhotoSelection(photo.id),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 140),
-                        decoration: BoxDecoration(
-                          color: StudioColors.surface,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: selected ? StudioColors.goldBright : StudioColors.border,
-                            width: selected ? 2.2 : 1,
+                    final order = ctrl.selectionOrderOf(photo.id);
+                    final selected = order > 0;
+                    final isHidden = ctrl.isPhotoHidden(photo);
+
+                    return Opacity(
+                      opacity: isHidden && !selected ? 0.55 : 1.0,
+                      child: GestureDetector(
+                        onTap: () => ctrl.togglePhotoSelection(photo.id),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 140),
+                          decoration: BoxDecoration(
+                            color: StudioColors.surface,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: selected
+                                  ? StudioColors.goldBright
+                                  : (isHidden ? StudioColors.warning : StudioColors.border),
+                              width: selected ? 2.4 : 1,
+                            ),
                           ),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Expanded(
-                              child: Stack(
-                                children: [
-                                  Positioned.fill(
-                                    child: ClipRRect(
-                                      borderRadius: const BorderRadius.vertical(top: Radius.circular(10)),
-                                      child: RemoteThumb(
-                                        api: ctrl.api,
-                                        rawUrl: photo.thumbnailUrl,
-                                        fallbackIcon: Icons.photo_outlined,
-                                      ),
-                                    ),
-                                  ),
-                                  Positioned(
-                                    top: 6,
-                                    left: 6,
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                      decoration: BoxDecoration(
-                                        color: Colors.black.withOpacity(0.75),
-                                        borderRadius: BorderRadius.circular(6),
-                                      ),
-                                      child: Text(
-                                        photo.category == 'candid' ? 'C' : 'T',
-                                        style: TextStyle(
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.w800,
-                                          color: photo.category == 'candid'
-                                              ? StudioColors.info
-                                              : StudioColors.goldBright,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Expanded(
+                                child: Stack(
+                                  children: [
+                                    Positioned.fill(
+                                      child: ClipRRect(
+                                        borderRadius: const BorderRadius.vertical(top: Radius.circular(10)),
+                                        child: RemoteThumb(
+                                          api: ctrl.api,
+                                          rawUrl: photo.thumbnailUrl,
+                                          fallbackIcon: Icons.photo_outlined,
                                         ),
                                       ),
                                     ),
-                                  ),
-                                  Positioned(
-                                    top: 6,
-                                    right: 6,
-                                    child: Container(
-                                      width: 22,
-                                      height: 22,
-                                      decoration: BoxDecoration(
-                                        shape: BoxShape.circle,
-                                        color: selected
-                                            ? StudioColors.goldBright
-                                            : Colors.black.withOpacity(0.6),
-                                        border: Border.all(color: Colors.white70, width: 1.2),
+                                    Positioned(
+                                      top: 6,
+                                      left: 6,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: Colors.black.withOpacity(0.75),
+                                          borderRadius: BorderRadius.circular(6),
+                                        ),
+                                        child: Text(
+                                          photo.category == 'candid' ? 'C' : 'T',
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w800,
+                                            color: photo.category == 'candid'
+                                                ? StudioColors.info
+                                                : StudioColors.goldBright,
+                                          ),
+                                        ),
                                       ),
-                                      child: selected
-                                          ? const Icon(Icons.check, size: 14, color: Color(0xFF141108))
-                                          : null,
                                     ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.all(6),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    photo.displayEnding.isNotEmpty ? '#${photo.displayEnding}' : photo.filename,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w800,
-                                      color: StudioColors.goldBright,
+                                    if (isHidden)
+                                      Positioned(
+                                        bottom: 4,
+                                        left: 4,
+                                        child: InkWell(
+                                          onTap: () => ctrl.unhidePhoto(photo),
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: StudioColors.warning,
+                                              borderRadius: BorderRadius.circular(6),
+                                            ),
+                                            child: const Text(
+                                              'USED • Unhide',
+                                              style: TextStyle(
+                                                fontSize: 9,
+                                                fontWeight: FontWeight.w900,
+                                                color: Colors.black,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    // Numbered priority order badge (1, 2, 3, 4...)
+                                    Positioned(
+                                      top: 6,
+                                      right: 6,
+                                      child: Container(
+                                        width: 26,
+                                        height: 26,
+                                        alignment: Alignment.center,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: selected
+                                              ? StudioColors.goldBright
+                                              : Colors.black.withOpacity(0.65),
+                                          border: Border.all(
+                                            color: selected ? Colors.black : Colors.white70,
+                                            width: 1.4,
+                                          ),
+                                        ),
+                                        child: selected
+                                            ? Text(
+                                                '$order',
+                                                style: const TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w900,
+                                                  color: Color(0xFF141108),
+                                                ),
+                                              )
+                                            : null,
+                                      ),
                                     ),
-                                  ),
-                                  Text(
-                                    photo.filename,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 10, color: StudioColors.textSecondary),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
-                            ),
-                          ],
+                              Padding(
+                                padding: const EdgeInsets.all(6),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      photo.displayEnding.isNotEmpty ? '#${photo.displayEnding}' : photo.filename,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w800,
+                                        color: StudioColors.goldBright,
+                                      ),
+                                    ),
+                                    Text(
+                                      photo.filename,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 10, color: StudioColors.textSecondary),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     );
                   },
                 ),
         ),
-        // Bottom action bar for sending selected photos to Photoshop
+        // Bottom action bar for sending selected photos in exact priority order
         if (ctrl.selectedPhotoIds.isNotEmpty)
           Container(
             padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
@@ -296,13 +385,13 @@ class _PhotoBrowserScreenState extends State<PhotoBrowserScreen> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        '${ctrl.selectedPhotoIds.length} photo(s) selected',
-                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                        '${ctrl.selectedPhotoIds.length} photo(s) in order (1→${ctrl.selectedPhotoIds.length})',
+                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
                       ),
                       Text(
                         ctrl.selectedPsd != null
                             ? 'Target PSD: ${ctrl.selectedPsd!.filename}'
-                            : 'Python validates files & runs Photoshop workflow',
+                            : 'Tap "Pick PSD" to choose exact template',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 11, color: StudioColors.textSecondary),
