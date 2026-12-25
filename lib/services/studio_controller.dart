@@ -499,13 +499,20 @@ class StudioController extends ChangeNotifier {
   Future<void> respondToConfirmation({
     required String confirmId,
     required bool approved,
+    String actionId = '',
+    String targetKey = '',
   }) async {
     final key = 'confirm_$confirmId';
     if (_busyKeys.contains(key)) return;
     _busyKeys.add(key);
     notifyListeners();
     try {
-      final res = await api.sendConfirm(confirmId: confirmId, approved: approved);
+      final res = await api.sendConfirm(
+        confirmId: confirmId,
+        approved: approved,
+        actionId: actionId.isNotEmpty ? actionId : (lastVoiceResult?.actionId ?? ''),
+        targetKey: targetKey.isNotEmpty ? targetKey : (lastVoiceResult?.targetKey ?? ''),
+      );
       final reply = (res['reply_tamil'] ?? res['message'] ?? (approved ? 'Confirmed' : 'Cancelled')).toString();
       voiceStatusText = reply;
       lastVoiceResult = null;
@@ -875,7 +882,34 @@ class StudioController extends ChangeNotifier {
       pendingJobs = snap.pendingJobs;
       completedJobs = snap.completedJobs;
       failedJobs = snap.failedJobs;
-      if (snap.legacyOnly) {
+      if (!snap.legacyOnly) {
+        try {
+          final allJobs = await api.fetchJobs();
+          if (allJobs.isNotEmpty) {
+            JobItem? running;
+            final pend = <JobItem>[];
+            final done = <JobItem>[];
+            final fail = <JobItem>[];
+            for (final j in allJobs) {
+              if (j.isRunning && running == null) {
+                running = j;
+              } else if (j.isPending) {
+                pend.add(j);
+              } else if (j.isFailed) {
+                fail.add(j);
+              } else {
+                done.add(j);
+              }
+            }
+            currentJob = running ?? currentJob;
+            pendingJobs = pend;
+            failedJobs = fail;
+            completedJobs = done;
+          }
+        } catch (_) {
+          // Keep status snapshot job lists if /api/jobs is absent.
+        }
+      } else {
         jobsError = 'PC server is running legacy mode (/ping & /cmd). Job queue requires GET /api/status.';
       }
     } catch (e) {
@@ -883,6 +917,30 @@ class StudioController extends ChangeNotifier {
     } finally {
       loadingJobs = false;
       notifyListeners();
+    }
+  }
+
+  Future<bool> cancelJob(String jobId) async {
+    try {
+      await api.cancelJob(jobId);
+      setBanner('Cancelled job $jobId', success: true);
+      await loadJobs();
+      return true;
+    } catch (e) {
+      setBanner('Cancel job failed: $e', error: true);
+      return false;
+    }
+  }
+
+  Future<bool> retryJob(String jobId) async {
+    try {
+      await api.retryJob(jobId);
+      setBanner('Retrying job $jobId', success: true);
+      await loadJobs();
+      return true;
+    } catch (e) {
+      setBanner('Retry job failed: $e', error: true);
+      return false;
     }
   }
 

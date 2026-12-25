@@ -150,7 +150,7 @@ class StudioApiClient {
   }) async {
     final payload = <String, dynamic>{
       'action': action,
-      if (params != null) ...params,
+      if (params != null && params.isNotEmpty) 'params': params,
     };
     try {
       final res = await _request(
@@ -185,13 +185,17 @@ class StudioApiClient {
   Future<Map<String, dynamic>> sendConfirm({
     required String confirmId,
     required bool approved,
+    String actionId = '',
+    String targetKey = '',
     String note = '',
   }) async {
     final res = await _request(
       'POST',
       '/confirm',
       body: {
+        if (actionId.isNotEmpty) 'action_id': actionId,
         'confirm_id': confirmId,
+        if (targetKey.isNotEmpty) 'target_key': targetKey,
         'approved': approved,
         if (note.isNotEmpty) 'note': note,
       },
@@ -215,8 +219,10 @@ class StudioApiClient {
   }) async {
     final q = <String, String>{};
     if (folder.isNotEmpty) q['folder'] = folder;
-    if (category.isNotEmpty && category != 'all') q['category'] = category;
-    if (search.isNotEmpty) q['search'] = search;
+    if (category.isNotEmpty && category != 'all') {
+      q['kind'] = category.toLowerCase().startsWith('cand') ? 'candid' : 'trad';
+    }
+    if (search.isNotEmpty) q['q'] = search;
     final res = await _request(
       'GET',
       '/api/photos',
@@ -238,9 +244,10 @@ class StudioApiClient {
   }
 
   /// Fetches PSD templates from `GET /api/psd`.
-  Future<PsdBrowseResponse> fetchPsds({String folder = ''}) async {
+  Future<PsdBrowseResponse> fetchPsds({String folder = '', String search = ''}) async {
     final q = <String, String>{};
     if (folder.isNotEmpty) q['folder'] = folder;
+    if (search.isNotEmpty) q['q'] = search;
     final res = await _request(
       'GET',
       '/api/psd',
@@ -261,11 +268,11 @@ class StudioApiClient {
     );
   }
 
-  /// Fetches a live PC screenshot frame from authenticated `GET /screen`.
+  /// Fetches a live PC screenshot frame from authenticated `GET /screen?q=&w=`.
   Future<ScreenFrame> fetchScreen(LiveScreenSettings settings) async {
     final uri = resolveUri('/screen', {
-      'quality': settings.quality.toString(),
-      'width': settings.width.toString(),
+      'q': settings.quality.toString(),
+      'w': settings.width.toString(),
     });
     final res = await _sendRaw(() => _http.get(uri, headers: authHeaders()).timeout(const Duration(seconds: 6)));
     _throwIfError(res, '/screen');
@@ -279,9 +286,7 @@ class StudioApiClient {
     );
   }
 
-  /// Sends remote touch/mouse/keyboard event to `POST /touch`.
-  /// Coordinates `x` and `y` are normalized (0.0..1.0) plus optional pixel coords
-  /// when remote screen dimensions are known.
+  /// Sends remote touch/mouse/keyboard/text event to `POST /touch`.
   Future<void> sendTouch(Map<String, dynamic> payload) async {
     await _request(
       'POST',
@@ -291,6 +296,13 @@ class StudioApiClient {
     );
   }
 
+  /// Lists jobs from `GET /api/jobs`.
+  Future<List<JobItem>> fetchJobs() async {
+    final res = await _request('GET', '/api/jobs', timeout: const Duration(seconds: 8));
+    final items = _extractList(res.body, const ['jobs', 'items', 'data']);
+    return items.map(JobItem.fromJson).toList();
+  }
+
   /// Enqueues or runs a studio job via `POST /job`.
   Future<JobItem> createJob(String action, {Map<String, dynamic>? params}) async {
     final res = await _request(
@@ -298,13 +310,27 @@ class StudioApiClient {
       '/job',
       body: {
         'action': action,
-        if (params != null) ...params,
+        if (params != null && params.isNotEmpty) 'params': params,
       },
       timeout: const Duration(seconds: 15),
     );
     final map = _decodeJsonMap(res.body);
     final jobMap = map['job'] is Map ? Map<String, dynamic>.from(map['job'] as Map) : map;
     return JobItem.fromJson(jobMap);
+  }
+
+  /// Cancels a pending job via `POST /job/{job_id}/cancel`.
+  Future<Map<String, dynamic>> cancelJob(String jobId) async {
+    final safeId = Uri.encodeComponent(jobId);
+    final res = await _request('POST', '/job/$safeId/cancel', body: const {}, timeout: const Duration(seconds: 8));
+    return _decodeJsonMap(res.body);
+  }
+
+  /// Retries a failed job via `POST /job/{job_id}/retry`.
+  Future<Map<String, dynamic>> retryJob(String jobId) async {
+    final safeId = Uri.encodeComponent(jobId);
+    final res = await _request('POST', '/job/$safeId/retry', body: const {}, timeout: const Duration(seconds: 10));
+    return _decodeJsonMap(res.body);
   }
 
   /// Fetches a single job's status via `GET /job/{job_id}`.

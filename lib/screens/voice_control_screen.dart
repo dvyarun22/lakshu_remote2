@@ -350,7 +350,12 @@ class _VoiceControlScreenState extends State<VoiceControlScreen> {
                     children: [
                       Expanded(
                         child: OutlinedButton.icon(
-                          onPressed: () => ctrl.respondToConfirmation(confirmId: res.confirmId, approved: false),
+                          onPressed: () => ctrl.respondToConfirmation(
+                            confirmId: res.confirmId,
+                            actionId: res.actionId,
+                            targetKey: res.targetKey,
+                            approved: false,
+                          ),
                           icon: const Icon(Icons.close),
                           label: const Text('Cancel'),
                         ),
@@ -358,7 +363,12 @@ class _VoiceControlScreenState extends State<VoiceControlScreen> {
                       const SizedBox(width: 10),
                       Expanded(
                         child: FilledButton.icon(
-                          onPressed: () => ctrl.respondToConfirmation(confirmId: res.confirmId, approved: true),
+                          onPressed: () => ctrl.respondToConfirmation(
+                            confirmId: res.confirmId,
+                            actionId: res.actionId,
+                            targetKey: res.targetKey,
+                            approved: true,
+                          ),
                           icon: const Icon(Icons.check),
                           label: const Text('Confirm'),
                         ),
