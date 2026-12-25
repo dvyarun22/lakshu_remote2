@@ -157,6 +157,20 @@ class StorageService {
     await prefs.setInt(_kScreenWidth, p.screenSettings.width);
   }
 
+  static const _kHiddenUsedPhotos = 'pref_hidden_used_photos';
+
+  Future<Set<String>> loadHiddenPhotoPaths() async {
+    final prefs = await SharedPreferences.getInstance();
+    final list = prefs.getStringList(_kHiddenUsedPhotos) ?? const [];
+    return list.map((s) => s.trim().toLowerCase()).where((s) => s.isNotEmpty).toSet();
+  }
+
+  Future<void> saveHiddenPhotoPaths(Set<String> paths) async {
+    final prefs = await SharedPreferences.getInstance();
+    final cleaned = paths.map((s) => s.trim().toLowerCase()).where((s) => s.isNotEmpty).toList();
+    await prefs.setStringList(_kHiddenUsedPhotos, cleaned);
+  }
+
   _ParsedHost _parseLegacyHost(String raw) {
     var normalized = raw.trim();
     if (!normalized.startsWith('http://') && !normalized.startsWith('https://')) {

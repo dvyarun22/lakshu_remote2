@@ -87,6 +87,9 @@ class StudioController extends ChangeNotifier {
   List<PhotoItem> photos = const [];
   List<String> photoFolders = const [];
   final Set<String> selectedPhotoIds = {};
+  final List<PhotoItem> _selectedPhotosOrdered = [];
+  final Set<String> hiddenUsedPhotoKeys = {};
+  bool showHiddenPhotos = false;
   String photoCategory = 'all';
   String photoSearch = '';
   bool loadingPhotos = false;
@@ -135,6 +138,10 @@ class StudioController extends ChangeNotifier {
   Future<void> init() async {
     config = await storage.loadConnectionConfig();
     prefs = await storage.loadUiPreferences();
+    final savedHidden = await storage.loadHiddenPhotoPaths();
+    hiddenUsedPhotoKeys
+      ..clear()
+      ..addAll(savedHidden);
     api.updateConfig(config);
     initialized = true;
     notifyListeners();
@@ -843,23 +850,71 @@ class StudioController extends ChangeNotifier {
     }
   }
 
+  String _photoHiddenKey(PhotoItem p) {
+    final raw = p.path.trim().isNotEmpty ? p.path.trim() : p.filename.trim();
+    return raw.toLowerCase();
+  }
+
+  bool isPhotoHidden(PhotoItem p) {
+    final k = _photoHiddenKey(p);
+    return k.isNotEmpty && hiddenUsedPhotoKeys.contains(k);
+  }
+
+  int get hiddenPhotosCount => hiddenUsedPhotoKeys.length;
+
+  int selectionOrderOf(String photoId) {
+    final idx = _selectedPhotosOrdered.indexWhere((p) => p.id == photoId);
+    return idx >= 0 ? idx + 1 : 0;
+  }
+
+  void toggleShowHiddenPhotos([bool? value]) {
+    showHiddenPhotos = value ?? !showHiddenPhotos;
+    notifyListeners();
+  }
+
+  Future<void> unhidePhoto(PhotoItem photo) async {
+    hiddenUsedPhotoKeys.remove(_photoHiddenKey(photo));
+    await storage.saveHiddenPhotoPaths(hiddenUsedPhotoKeys);
+    notifyListeners();
+  }
+
+  Future<void> unhideAllPhotos() async {
+    hiddenUsedPhotoKeys.clear();
+    showHiddenPhotos = false;
+    await storage.saveHiddenPhotoPaths(hiddenUsedPhotoKeys);
+    setBanner('All hidden photos restored.', success: true);
+    notifyListeners();
+  }
+
   void togglePhotoSelection(String photoId) {
     if (selectedPhotoIds.contains(photoId)) {
       selectedPhotoIds.remove(photoId);
+      _selectedPhotosOrdered.removeWhere((p) => p.id == photoId);
     } else {
-      selectedPhotoIds.add(photoId);
+      PhotoItem? found;
+      for (final p in photos) {
+        if (p.id == photoId) {
+          found = p;
+          break;
+        }
+      }
+      if (found != null) {
+        selectedPhotoIds.add(photoId);
+        _selectedPhotosOrdered.add(found);
+      }
     }
     notifyListeners();
   }
 
   void clearPhotoSelection() {
     selectedPhotoIds.clear();
+    _selectedPhotosOrdered.clear();
     notifyListeners();
   }
 
-  List<PhotoItem> get selectedPhotos {
-    return photos.where((p) => selectedPhotoIds.contains(p.id)).toList();
-  }
+  /// Returns selected photos in EXACT pick order (1st, 2nd, 3rd, 4th...)
+  /// preserved across Traditional/Candid filters and search changes.
+  List<PhotoItem> get selectedPhotos => List<PhotoItem>.unmodifiable(_selectedPhotosOrdered);
 
   Future<bool> sendSelectedPhotosToPhotoshop({PsdItem? targetPsd}) async {
     final psd = targetPsd ?? selectedPsd;
@@ -867,12 +922,13 @@ class StudioController extends ChangeNotifier {
       selectedPsd = targetPsd;
       notifyListeners();
     }
-    final refs = selectedPhotos.map((p) => p.path).toList();
+    final ordered = List<PhotoItem>.from(_selectedPhotosOrdered);
+    final refs = ordered.map((p) => p.path).toList();
     if (refs.isEmpty) {
       setBanner('Select at least one photo first.', error: true);
       return false;
     }
-    return runStudioAction(
+    final ok = await runStudioAction(
       action: 'place_photos',
       label: psd != null
           ? 'Place ${refs.length} photo(s) in ${psd.filename}'
@@ -882,9 +938,14 @@ class StudioController extends ChangeNotifier {
         'photo_paths': refs,
         'paths': refs,
         'photo_count': refs.length,
+        'order': List<int>.generate(refs.length, (i) => i + 1),
+        'priority_order': true,
+        'fill_mode': 'selected_order',
         'partial_fill': true,
         'allow_fewer_photos': true,
-        'ending_numbers': selectedPhotos.map((p) => p.displayEnding).where((s) => s.isNotEmpty).toList(),
+        'leave_remaining_empty': true,
+        'exact_psd_only': psd != null,
+        'ending_numbers': ordered.map((p) => p.displayEnding).where((s) => s.isNotEmpty).toList(),
         if (psd != null) ...{
           'psd': psd.path,
           'psd_path': psd.path,
@@ -892,6 +953,47 @@ class StudioController extends ChangeNotifier {
           'filename': psd.filename,
         },
       },
+      isPhotoshopEdit: true,
+    );
+
+    if (ok) {
+      // Auto-hide used photos persistently so they stay hidden until explicitly unhidden.
+      for (final p in ordered) {
+        final key = _photoHiddenKey(p);
+        if (key.isNotEmpty) {
+          hiddenUsedPhotoKeys.add(key);
+        }
+      }
+      await storage.saveHiddenPhotoPaths(hiddenUsedPhotoKeys);
+      selectedPhotoIds.clear();
+      _selectedPhotosOrdered.clear();
+      setBanner(
+        'Placed ${refs.length} photo(s) in order${psd != null ? " into ${psd.filename}" : ""} & moved to Hidden.',
+        success: true,
+      );
+      notifyListeners();
+    }
+    return ok;
+  }
+
+  /// Saves the current/selected PSD and instructs the PC server to close it.
+  Future<bool> saveAndClosePsd({PsdItem? targetPsd}) async {
+    final psd = targetPsd ?? selectedPsd;
+    return runStudioAction(
+      action: 'save',
+      label: psd != null ? 'Save & Close ${psd.filename}' : 'Save & Close PSD',
+      params: {
+        'close_after_save': true,
+        'save_as': true,
+        if (psd != null) ...{
+          'psd': psd.path,
+          'psd_path': psd.path,
+          'path': psd.path,
+          'filename': psd.filename,
+        },
+      },
+      allowLegacyFallback: true,
+      legacyCommand: 'save',
       isPhotoshopEdit: true,
     );
   }
