@@ -1,4 +1,4 @@
-package com.lakshu.remote
+package com.lakshu.remote.lakshu_remote
 
 import android.content.Intent
 import android.net.Uri

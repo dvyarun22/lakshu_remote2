@@ -108,11 +108,18 @@ class UpdateService {
       throw Exception('In-app APK installation is supported on Android only.');
     }
 
-    final canInstall = await _channel.invokeMethod<bool>('canRequestInstall') ?? false;
-    if (!canInstall) {
-      await _channel.invokeMethod('openInstallPermissionSettings');
+    bool canInstall = false;
+    try {
+      canInstall = await _channel.invokeMethod<bool>('canRequestInstall') ?? false;
+      if (!canInstall) {
+        await _channel.invokeMethod('openInstallPermissionSettings');
+        throw Exception(
+          'Allow "Install unknown apps" for Thaanvi Studio in Android Settings, then tap Update again.',
+        );
+      }
+    } on MissingPluginException {
       throw Exception(
-        'Allow "Install unknown apps" for Thaanvi Studio in Android Settings, then tap Update again.',
+        'This installed APK build is missing the native updater. Download app-release.apk once from https://github.com/dvyarun22/lakshu_remote2/releases/latest and install it.',
       );
     }
 
