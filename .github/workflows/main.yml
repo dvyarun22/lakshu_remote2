@@ -29,7 +29,11 @@ jobs:
           [ -f "android/app/src/main/AndroidManifest.xml" ] && cp android/app/src/main/AndroidManifest.xml /tmp/lakshu_keep/AndroidManifest.xml
           [ -f "android/app/src/main/res/xml/network_security_config.xml" ] && cp android/app/src/main/res/xml/network_security_config.xml /tmp/lakshu_keep/xml/network_security_config.xml
           [ -f "android/app/src/main/res/xml/file_paths.xml" ] && cp android/app/src/main/res/xml/file_paths.xml /tmp/lakshu_keep/xml/file_paths.xml
-          [ -f "android/app/src/main/kotlin/com/lakshu/remote/MainActivity.kt" ] && cp android/app/src/main/kotlin/com/lakshu/remote/MainActivity.kt /tmp/lakshu_keep/kotlin/MainActivity.kt
+          if [ -f "android/app/src/main/kotlin/com/lakshu/remote/lakshu_remote/MainActivity.kt" ]; then
+            cp android/app/src/main/kotlin/com/lakshu/remote/lakshu_remote/MainActivity.kt /tmp/lakshu_keep/kotlin/MainActivity.kt
+          elif [ -f "android/app/src/main/kotlin/com/lakshu/remote/MainActivity.kt" ]; then
+            cp android/app/src/main/kotlin/com/lakshu/remote/MainActivity.kt /tmp/lakshu_keep/kotlin/MainActivity.kt
+          fi
 
           rm -rf android
           flutter create --platforms=android --org com.lakshu.remote --project-name lakshu_remote .
@@ -45,8 +49,23 @@ jobs:
             cp /tmp/lakshu_keep/xml/file_paths.xml android/app/src/main/res/xml/file_paths.xml
           fi
           if [ -f "/tmp/lakshu_keep/kotlin/MainActivity.kt" ]; then
-            mkdir -p android/app/src/main/kotlin/com/lakshu/remote
-            cp /tmp/lakshu_keep/kotlin/MainActivity.kt android/app/src/main/kotlin/com/lakshu/remote/MainActivity.kt
+            GEN_MA=$(find android/app/src/main -name 'MainActivity.kt' | head -n 1)
+            if [ -z "$GEN_MA" ]; then
+              echo "ERROR: flutter create did not generate MainActivity.kt"
+              exit 1
+            fi
+            GEN_PKG=$(grep -m1 '^package ' "$GEN_MA" | awk '{print $2}' | tr -d '\r')
+            echo "Patching generated MainActivity: $GEN_MA (package $GEN_PKG)"
+            cp /tmp/lakshu_keep/kotlin/MainActivity.kt "$GEN_MA"
+            if [ -n "$GEN_PKG" ]; then
+              sed -i "s|^package .*|package ${GEN_PKG}|" "$GEN_MA"
+            fi
+            grep -q 'com.lakshu.remote/updater' "$GEN_MA"
+            echo "VERIFIED updater MethodChannel in $GEN_MA:"
+            head -n 20 "$GEN_MA"
+          else
+            echo "ERROR: Saved MainActivity.kt not found in /tmp/lakshu_keep/kotlin/"
+            exit 1
           fi
 
           sed -i 's|distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-8.7-all.zip|' android/gradle/wrapper/gradle-wrapper.properties
