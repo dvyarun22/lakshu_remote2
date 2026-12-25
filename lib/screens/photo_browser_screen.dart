@@ -1,0 +1,342 @@
+import 'package:flutter/material.dart';
+
+import '../services/studio_controller.dart';
+import '../theme/studio_theme.dart';
+import '../widgets/common_widgets.dart';
+import '../widgets/remote_thumb.dart';
+
+class PhotoBrowserScreen extends StatefulWidget {
+  const PhotoBrowserScreen({super.key, required this.ctrl});
+
+  final StudioController ctrl;
+
+  @override
+  State<PhotoBrowserScreen> createState() => _PhotoBrowserScreenState();
+}
+
+class _PhotoBrowserScreenState extends State<PhotoBrowserScreen> {
+  final TextEditingController _searchCtrl = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _searchCtrl.text = widget.ctrl.photoSearch;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (widget.ctrl.config.isConfigured && widget.ctrl.photos.isEmpty) {
+        widget.ctrl.loadPhotos();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = widget.ctrl;
+    final query = _searchCtrl.text.trim().toLowerCase();
+    final tokens = query
+        .split(RegExp(r'[\s,;]+'))
+        .where((s) => s.isNotEmpty)
+        .toList();
+
+    final visible = ctrl.photos.where((p) {
+      if (ctrl.photoCategory != 'all' && p.category != ctrl.photoCategory) {
+        return false;
+      }
+      if (tokens.isEmpty) return true;
+      final end = p.displayEnding.toLowerCase();
+      final name = p.filename.toLowerCase();
+      return tokens.any((t) => end.endsWith(t) || end == t || name.contains(t));
+    }).toList();
+
+    final wide = MediaQuery.of(context).size.width >= 600;
+
+    return Column(
+      children: [
+        Container(
+          color: StudioColors.surface,
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _searchCtrl,
+                      keyboardType: TextInputType.text,
+                      onChanged: (_) => setState(() {}),
+                      onSubmitted: (v) => ctrl.loadPhotos(search: v.trim()),
+                      decoration: InputDecoration(
+                        hintText: 'Ending number search (e.g. 7878, 7883, 7890)',
+                        prefixIcon: const Icon(Icons.search, color: StudioColors.gold),
+                        suffixIcon: _searchCtrl.text.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(Icons.clear),
+                                onPressed: () {
+                                  _searchCtrl.clear();
+                                  ctrl.loadPhotos(search: '');
+                                },
+                              )
+                            : null,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filledTonal(
+                    tooltip: 'Refresh photos',
+                    onPressed: ctrl.loadingPhotos ? null : () => ctrl.loadPhotos(search: _searchCtrl.text.trim()),
+                    icon: ctrl.loadingPhotos
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: StudioColors.gold),
+                          )
+                        : const Icon(Icons.refresh, color: StudioColors.gold),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    _catChip('all', 'All'),
+                    const SizedBox(width: 6),
+                    _catChip('traditional', 'Traditional'),
+                    const SizedBox(width: 6),
+                    _catChip('candid', 'Candid'),
+                    const SizedBox(width: 10),
+                    StatusPill(
+                      label: '${ctrl.selectedPhotoIds.length} Selected',
+                      color: ctrl.selectedPhotoIds.isNotEmpty ? StudioColors.goldBright : StudioColors.textMuted,
+                    ),
+                    if (ctrl.selectedPhotoIds.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      TextButton(
+                        onPressed: ctrl.clearPhotoSelection,
+                        child: const Text('Clear'),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (ctrl.photoFolders.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  value: ctrl.photoFolders.contains(ctrl.prefs.lastPhotoFolder)
+                      ? ctrl.prefs.lastPhotoFolder
+                      : ctrl.photoFolders.first,
+                  dropdownColor: StudioColors.surfaceElevated,
+                  decoration: const InputDecoration(
+                    labelText: 'Permitted PC Folder',
+                    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  ),
+                  items: ctrl.photoFolders
+                      .map((f) => DropdownMenuItem(value: f, child: Text(f, overflow: TextOverflow.ellipsis)))
+                      .toList(),
+                  onChanged: (folder) {
+                    if (folder != null) ctrl.loadPhotos(folder: folder);
+                  },
+                ),
+              ],
+            ],
+          ),
+        ),
+        if (ctrl.photosError.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: ErrorBanner(
+              message: ctrl.photosError,
+              onRetry: () => ctrl.loadPhotos(),
+              onOpenSettings: () => ctrl.selectSection(StudioSection.settings),
+            ),
+          ),
+        Expanded(
+          child: visible.isEmpty
+              ? EmptyStateBox(
+                  icon: Icons.photo_library_outlined,
+                  title: ctrl.loadingPhotos ? 'Loading Photos...' : 'No Photos Found',
+                  message: ctrl.photosError.isNotEmpty
+                      ? 'Fix the PC connection or endpoint above to browse photos.'
+                      : 'Tap Refresh to load photos from GET /api/photos, or adjust your search filter.',
+                  actionLabel: 'Refresh Photos',
+                  onAction: () => ctrl.loadPhotos(),
+                )
+              : GridView.builder(
+                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 92),
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: wide ? 4 : 3,
+                    crossAxisSpacing: 8,
+                    mainAxisSpacing: 8,
+                    childAspectRatio: 0.78,
+                  ),
+                  itemCount: visible.length,
+                  itemBuilder: (_, idx) {
+                    final photo = visible[idx];
+                    final selected = ctrl.selectedPhotoIds.contains(photo.id);
+                    return GestureDetector(
+                      onTap: () => ctrl.togglePhotoSelection(photo.id),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 140),
+                        decoration: BoxDecoration(
+                          color: StudioColors.surface,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: selected ? StudioColors.goldBright : StudioColors.border,
+                            width: selected ? 2.2 : 1,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(
+                              child: Stack(
+                                children: [
+                                  Positioned.fill(
+                                    child: ClipRRect(
+                                      borderRadius: const BorderRadius.vertical(top: Radius.circular(10)),
+                                      child: RemoteThumb(
+                                        api: ctrl.api,
+                                        rawUrl: photo.thumbnailUrl,
+                                        fallbackIcon: Icons.photo_outlined,
+                                      ),
+                                    ),
+                                  ),
+                                  Positioned(
+                                    top: 6,
+                                    left: 6,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: Colors.black.withOpacity(0.75),
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        photo.category == 'candid' ? 'C' : 'T',
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w800,
+                                          color: photo.category == 'candid'
+                                              ? StudioColors.info
+                                              : StudioColors.goldBright,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  Positioned(
+                                    top: 6,
+                                    right: 6,
+                                    child: Container(
+                                      width: 22,
+                                      height: 22,
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: selected
+                                            ? StudioColors.goldBright
+                                            : Colors.black.withOpacity(0.6),
+                                        border: Border.all(color: Colors.white70, width: 1.2),
+                                      ),
+                                      child: selected
+                                          ? const Icon(Icons.check, size: 14, color: Color(0xFF141108))
+                                          : null,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.all(6),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    photo.displayEnding.isNotEmpty ? '#${photo.displayEnding}' : photo.filename,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
+                                      color: StudioColors.goldBright,
+                                    ),
+                                  ),
+                                  Text(
+                                    photo.filename,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 10, color: StudioColors.textSecondary),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+        // Bottom action bar for sending selected photos to Photoshop
+        if (ctrl.selectedPhotoIds.isNotEmpty)
+          Container(
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+            decoration: const BoxDecoration(
+              color: StudioColors.surfaceElevated,
+              border: Border(top: BorderSide(color: StudioColors.borderGold)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '${ctrl.selectedPhotoIds.length} photo(s) selected',
+                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                      ),
+                      Text(
+                        ctrl.selectedPsd != null
+                            ? 'Target PSD: ${ctrl.selectedPsd!.filename}'
+                            : 'Python validates files & runs Photoshop workflow',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 11, color: StudioColors.textSecondary),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                FilledButton.icon(
+                  onPressed: ctrl.isBusy('action_place_photos')
+                      ? null
+                      : () => ctrl.sendSelectedPhotosToPhotoshop(),
+                  icon: const Icon(Icons.layers),
+                  label: const Text('Place in PS'),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _catChip(String value, String label) {
+    final selected = widget.ctrl.photoCategory == value;
+    return ChoiceChip(
+      label: Text(label),
+      selected: selected,
+      selectedColor: StudioColors.gold,
+      labelStyle: TextStyle(
+        color: selected ? const Color(0xFF141108) : StudioColors.textPrimary,
+        fontWeight: FontWeight.w600,
+        fontSize: 12,
+      ),
+      onSelected: (_) => widget.ctrl.loadPhotos(category: value),
+    );
+  }
+}

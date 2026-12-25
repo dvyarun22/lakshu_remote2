@@ -1,7 +1,7 @@
 name: lakshu_remote
-description: Remote voice and sheet controller for THAANVI Album Studio.
+description: THAANVI Mobile Studio Pro remote controller for THAANVI Album Studio.
 publish_to: 'none'
-version: 0.1.0+1
+version: 0.2.0+2
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
@@ -9,9 +9,15 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  http: ^1.2.0
+  http: ^1.2.2
   speech_to_text: 7.0.0
-  shared_preferences: ^2.3.0
+  shared_preferences: ^2.3.2
+  flutter_secure_storage: ^9.2.2
+  flutter_tts: 4.0.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
 
 flutter:
   uses-material-design: true
