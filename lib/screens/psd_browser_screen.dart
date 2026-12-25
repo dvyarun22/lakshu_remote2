@@ -245,6 +245,7 @@ class _PsdBrowserScreenState extends State<PsdBrowserScreen> {
                                 'path': selected.path,
                               },
                               'exclude_non_frame_layers': true,
+                              'strict_rect_black_mask': true,
                             },
                             isPhotoshopEdit: true,
                           ),

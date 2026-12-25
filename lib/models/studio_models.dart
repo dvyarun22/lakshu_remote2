@@ -219,6 +219,11 @@ class PhotoItem {
     this.endingNumber = '',
     this.thumbnailUrl = '',
     this.folder = '',
+    this.width = 0,
+    this.height = 0,
+    this.orientation = '',
+    this.isGroup = false,
+    this.isCandid = false,
   });
 
   final String id;
@@ -228,12 +233,39 @@ class PhotoItem {
   final String endingNumber;
   final String thumbnailUrl;
   final String folder;
+  final int width;
+  final int height;
+  final String orientation; // 'H', 'V', 'S', or ''
+  final bool isGroup;
+  final bool isCandid;
 
   String get displayEnding {
     if (endingNumber.isNotEmpty) return endingNumber;
     final match = RegExp(r'(\d{3,6})(?=\.[^.]+$)').firstMatch(filename);
     return match?.group(1) ?? '';
   }
+
+  /// Normalized orientation code ('H', 'V', 'S', or '').
+  String get orientCode {
+    final o = orientation.trim().toUpperCase();
+    if (o.startsWith('H') || o.startsWith('L')) return 'H';
+    if (o.startsWith('V') || o.startsWith('P')) return 'V';
+    if (o.startsWith('S')) return 'S';
+    if (width > 0 && height > 0) {
+      final r = width / height;
+      if (r > 1.06) return 'H';
+      if (r < 0.94) return 'V';
+      return 'S';
+    }
+    return '';
+  }
+
+  bool get effectiveCandid => isCandid || category == 'candid' || path.toLowerCase().contains('candid');
+
+  bool get effectiveGroup =>
+      isGroup ||
+      RegExp(r'(^|[\s_\-\.])(group|grp|family|fam|stage|crowd|team)($|[\s_\-\.0-9])', caseSensitive: false)
+          .hasMatch(filename);
 
   factory PhotoItem.fromJson(Map<String, dynamic> j, {String defaultCategory = 'traditional'}) {
     final filename = (j['filename'] ?? j['name'] ?? '').toString();
@@ -242,14 +274,21 @@ class PhotoItem {
     final effectiveThumb = rawThumb.isNotEmpty
         ? rawThumb
         : (path.isNotEmpty ? '/api/thumb?path=${Uri.encodeQueryComponent(path)}' : '');
+    final cat = (j['category'] ?? j['kind'] ?? j['type'] ?? defaultCategory).toString().toLowerCase();
+    final isCandidVal = _asBool(j['is_candid']) || cat == 'candid' || path.toLowerCase().contains('candid');
     return PhotoItem(
       id: (j['id'] ?? j['ref'] ?? path).toString(),
       filename: filename,
       path: path,
-      category: (j['category'] ?? j['kind'] ?? j['type'] ?? defaultCategory).toString().toLowerCase(),
+      category: isCandidVal ? 'candid' : cat,
       endingNumber: (j['ending_number'] ?? j['ending'] ?? j['number'] ?? '').toString(),
       thumbnailUrl: effectiveThumb,
       folder: (j['folder'] ?? '').toString(),
+      width: _asInt(j['width'] ?? j['w']),
+      height: _asInt(j['height'] ?? j['h']),
+      orientation: (j['orientation'] ?? j['orient'] ?? '').toString(),
+      isGroup: _asBool(j['is_group']),
+      isCandid: isCandidVal,
     );
   }
 }
@@ -446,4 +485,11 @@ int _asInt(dynamic v) {
   if (v is int) return v;
   if (v is num) return v.toInt();
   return int.tryParse(v?.toString() ?? '') ?? 0;
+}
+
+bool _asBool(dynamic v) {
+  if (v is bool) return v;
+  if (v is num) return v != 0;
+  final s = v?.toString().trim().toLowerCase() ?? '';
+  return s == 'true' || s == '1' || s == 'yes';
 }

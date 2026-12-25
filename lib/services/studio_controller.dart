@@ -51,6 +51,7 @@ class StudioController extends ChangeNotifier {
   // Busy guards to prevent double taps and concurrent Photoshop edits
   final Set<String> _busyKeys = {};
   bool photoshopEditInFlight = false;
+  Map<String, dynamic> lastActionResult = const {};
 
   // Continuous Toggle Voice state
   bool listening = false;
@@ -307,6 +308,7 @@ class StudioController extends ChangeNotifier {
         allowLegacyFallback: allowLegacyFallback,
         legacyCommand: legacyCommand,
       );
+      lastActionResult = res;
       final reply = (res['reply_tamil'] ?? res['message'] ?? res['status'] ?? '').toString();
       if (res['job'] is Map) {
         currentJob = JobItem.fromJson(Map<String, dynamic>.from(res['job'] as Map));
@@ -928,6 +930,22 @@ class StudioController extends ChangeNotifier {
       setBanner('Select at least one photo first.', error: true);
       return false;
     }
+    final photoMeta = ordered
+        .map((p) => <String, dynamic>{
+              'path': p.path,
+              'width': p.width,
+              'height': p.height,
+              'orientation': p.orientCode,
+              'kind': p.effectiveCandid ? 'candid' : 'traditional',
+              'is_candid': p.effectiveCandid,
+              'is_group': p.effectiveGroup,
+            })
+        .toList();
+    final photoKinds = <String, String>{
+      for (final p in ordered) p.path: p.effectiveCandid ? 'candid' : 'traditional',
+    };
+
+    lastActionResult = const {};
     final ok = await runStudioAction(
       action: 'place_photos',
       label: psd != null
@@ -938,8 +956,15 @@ class StudioController extends ChangeNotifier {
         'photo_paths': refs,
         'paths': refs,
         'photo_count': refs.length,
+        'photo_meta': photoMeta,
+        'photo_kinds': photoKinds,
         'order': List<int>.generate(refs.length, (i) => i + 1),
         'priority_order': true,
+        'strict_orientation': true,
+        'strict_rect_black_mask': true,
+        'candid_big_frame': true,
+        'keep_group_together': true,
+        'exclude_non_frame_layers': true,
         'fill_mode': 'selected_order',
         'partial_fill': true,
         'allow_fewer_photos': true,
@@ -957,20 +982,43 @@ class StudioController extends ChangeNotifier {
     );
 
     if (ok) {
-      // Auto-hide used photos persistently so they stay hidden until explicitly unhidden.
+      // ONLY hide photos that Photoshop ACTUALLY placed (never hide skipped orientation mismatches!).
+      final rawPlaced = lastActionResult['placed_paths'];
+      final skippedRaw = lastActionResult['skipped_orientation'];
+      final skippedList = skippedRaw is List ? skippedRaw.map((e) => e.toString()).toList() : const <String>[];
+
+      final Set<String>? placedNormSet = rawPlaced is List
+          ? rawPlaced.map((e) => e.toString().replaceAll('\\', '/').toLowerCase()).toSet()
+          : null;
+
+      int hiddenNow = 0;
       for (final p in ordered) {
+        final norm = p.path.replaceAll('\\', '/').toLowerCase();
+        if (placedNormSet != null && !placedNormSet.contains(norm)) {
+          continue;
+        }
         final key = _photoHiddenKey(p);
         if (key.isNotEmpty) {
           hiddenUsedPhotoKeys.add(key);
+          hiddenNow++;
         }
       }
       await storage.saveHiddenPhotoPaths(hiddenUsedPhotoKeys);
       selectedPhotoIds.clear();
       _selectedPhotosOrdered.clear();
-      setBanner(
-        'Placed ${refs.length} photo(s) in order${psd != null ? " into ${psd.filename}" : ""} & moved to Hidden.',
-        success: true,
-      );
+
+      if (skippedList.isNotEmpty) {
+        setBanner(
+          'Placed $hiddenNow photo(s) • Skipped ${skippedList.length} (orientation mismatch: ${skippedList.join(", ")}).',
+          error: false,
+          success: hiddenNow > 0,
+        );
+      } else {
+        setBanner(
+          'Placed $hiddenNow photo(s) (strict V↔V / H↔H, black rect masks only)${psd != null ? " into ${psd.filename}" : ""} & moved to Hidden.',
+          success: true,
+        );
+      }
       notifyListeners();
     }
     return ok;
