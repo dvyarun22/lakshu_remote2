@@ -1,13 +1,30 @@
 /*
  * THAANVI Album Studio — Remote Photoshop Automation Actions (ES3 / PS CC+)
  *
- * Upgraded:
- *   - remotePlacePhotosIntoMasks(photoPaths):
- *       * Strictly preserves exact 1 -> 2 -> 3 -> 4 photo pick order
- *       * Supports partial fill (e.g. 4 photos into 8-frame PSD leaves frames 5-8 empty!)
- *       * Ensures every placed layer is a Smart Object with verified Clipping Mask
- *       * Head-safe portrait cover-fit anchor
- *       * Never shows "Delete is not currently available" dialogs
+ * STRICT STUDIO RULES (Upgraded):
+ *   1. ZERO Floral / Text / Clipart / Ornament / Brush / Overlay / Background selection:
+ *      - Rejects Text layers, adjustment layers, locked/hidden/low-opacity/non-normal blend layers
+ *      - Rejects decorative layer names AND decorative parent LayerSet (group) names
+ *        (NO bypass even if named "Floral Frame" or "Text Mask"!)
+ *      - Accepts ONLY solid rectangular / square photo masks (6x4, 4x3, 10x15, 1:1 proportions,
+ *        aspect 1.00 .. 1.78 — NEVER thin banners/strips/borders)
+ *      - Verifies vector mask shapes are 4..12 point clean rectangles (solid fill ratio >= 0.82)
+ *        with black/dark neutral color
+ *      - Verifies pixel mask layers are SOLID rectangles (no holes/floral/text cutouts) via
+ *        non-destructive Selection transparency subtraction + isolated black/dark color check
+ *        (layers that already have a clipped photo above them are also allowed if solid rect)
+ *   2. STRICT Orientation Matching (NO cross-orientation stuffing!):
+ *      - Vertical photo (H > W * 1.06)   -> STRICTLY Vertical frame (fH > fW * 1.06)
+ *      - Horizontal photo (W > H * 1.06) -> STRICTLY Horizontal frame (fW > fH * 1.06)
+ *      - Square photo                    -> Square frame first, else closest-to-1.0 frame
+ *      - Unmatched photos are SKIPPED cleanly (never shoved into wrong orientation, never hidden!)
+ *   3. Candid & Group Priority:
+ *      - Candid photos ALWAYS match the BIG half-sheet hero frame(s) first (e.g. 10x15)
+ *      - Group photos stay TOGETHER in horizontal frames on the same half-sheet (never vertical)
+ *      - Within each group/orientation, EXACT 1 -> 2 -> 3 -> 4 pick order is preserved
+ *      - Partial fill leaves remaining frames untouched/empty
+ *   4. Always Smart Object + verified Clipping Mask + head-safe portrait cover-fit
+ *   5. ZERO "The command 'Delete' is not currently available." dialogs
  */
 
 function rJsonEsc(s) {
@@ -33,6 +50,10 @@ function rFileNameOnly(p) {
     return String(p || "").replace(/^.*[\\\/]/, "");
 }
 
+function rNormPathKey(p) {
+    return String(p || "").replace(/\\/g, "/").toLowerCase();
+}
+
 function rIsClipped(lyr) {
     try { return Boolean(lyr && lyr.grouped === true); } catch (e) { return false; }
 }
@@ -54,6 +75,22 @@ function rIsClippedVerify(doc, lyr) {
     return false;
 }
 
+function rGetLayerPropBool(doc, lyr, keyStr) {
+    try {
+        var prev = doc.activeLayer;
+        if (prev !== lyr) doc.activeLayer = lyr;
+        var ref = new ActionReference();
+        ref.putProperty(charIDToTypeID("Prpr"), stringIDToTypeID(keyStr));
+        ref.putEnumerated(charIDToTypeID("Lyr "), charIDToTypeID("Ordn"), charIDToTypeID("Trgt"));
+        var d = executeActionGet(ref);
+        var v = d.hasKey(stringIDToTypeID(keyStr)) ? d.getBoolean(stringIDToTypeID(keyStr)) : false;
+        if (prev !== lyr) doc.activeLayer = prev;
+        return v;
+    } catch (e) {
+        return false;
+    }
+}
+
 function rGetLayerId(doc, lyr) {
     try {
         var prev = doc.activeLayer;
@@ -71,71 +108,66 @@ function rGetLayerId(doc, lyr) {
 }
 
 function rHasUserMask(doc, lyr) {
-    try {
-        var prev = doc.activeLayer;
-        if (prev !== lyr) doc.activeLayer = lyr;
-        var ref = new ActionReference();
-        ref.putProperty(charIDToTypeID("Prpr"), stringIDToTypeID("hasUserMask"));
-        ref.putEnumerated(charIDToTypeID("Lyr "), charIDToTypeID("Ordn"), charIDToTypeID("Trgt"));
-        var d = executeActionGet(ref);
-        var hm = d.hasKey(stringIDToTypeID("hasUserMask")) ? d.getBoolean(stringIDToTypeID("hasUserMask")) : false;
-        if (prev !== lyr) doc.activeLayer = prev;
-        return hm;
-    } catch (e) {
-        return false;
+    return rGetLayerPropBool(doc, lyr, "hasUserMask");
+}
+
+function rHasVectorMask(doc, lyr) {
+    return rGetLayerPropBool(doc, lyr, "hasVectorMask");
+}
+
+function rOrientOf(w, h) {
+    if (!w || !h || w <= 0 || h <= 0) return "S";
+    var ratio = w / h;
+    if (ratio > 1.06) return "H";
+    if (ratio < 0.94) return "V";
+    return "S";
+}
+
+function rIsOrientMatch(photoOrient, frameOrient) {
+    if (photoOrient === "S") {
+        return true; // Square prefers square, handled in scoring
     }
+    return photoOrient === frameOrient;
 }
 
-function rIsVectorSmartObjectDecor(name) {
-    var n = String(name || "").toLowerCase();
-    return (
-        n.indexOf("vector smart object") !== -1 ||
-        n.indexOf("flower") !== -1 ||
-        n.indexOf("florel") !== -1 ||
-        n.indexOf("floral") !== -1 ||
-        n.indexOf("logo") !== -1 ||
-        n.indexOf("ornament") !== -1 ||
-        n.indexOf("ribbon") !== -1 ||
-        n.indexOf("clipart") !== -1 ||
-        n.indexOf("watermark") !== -1 ||
-        n.indexOf("border") !== -1 ||
-        n.indexOf("overlay") !== -1 ||
-        n.indexOf("texture") !== -1
-    );
+function rIsGroupFileName(p) {
+    var nm = rFileNameOnly(p).toLowerCase();
+    return /(^|[\s_\-\.])(group|grp|family|fam|stage|crowd|team)($|[\s_\-\.0-9])/i.test(nm);
 }
 
-function rIsExcludedFrameName(name) {
+// Strict decorative / non-photo exclusion regex — NEVER bypassed!
+var R_EXCLUDED_RE = /(^|[\s_\-\.])(background|bg|back|wall|wallpaper|flower|florel|floral|rose|petal|leaf|leaves|garland|vine|bouquet|branch|tree|text|txt|font|typo|typography|calligraphy|word|words|title|subtitle|quote|quotes|caption|name|names|date|wedding|bride|groom|couple|love|happy|ever|memories|forever|save\s*the\s*date|logo|watermark|signature|sign|clipart|clip\s*art|ornament|ribbon|bow|divider|line|strip|bar|rule|sparkle|spark|bokeh|flare|glow|light|lights|dust|smoke|fog|cloud|ray|rays|sun|star|stars|heart|hearts|butterfly|bird|birds|feather|crown|icon|symbol|seal|stamp|mandala|kalash|lamp|diya|ring|rings|arch|border|borders|stroke|outline|corner|corners|edge|brush|splash|paint|watercolor|ink|grunge|scratch|scratches|texture|paper|canvas|card|overlay|vignette|shadow|shadows|fx|effect|effects|lut|filter|grade|gradient|pattern|glitter|gold|golden|silver|foil|png|vector|decor|decoration|decorative|element|elements|asset|assets|graphic|graphics|sticker|badge|emoji|confetti|balloon|curtain|fabric|silk|drape|pillar|column|chandelier|hanging|swirl|flourish|tint|matte|frame\s*border|frame\s*png|decor\s*frame|copy\s*decor|art)($|[\s_\-\.0-9])/i;
+
+function rIsExcludedName(name) {
     var n = String(name || "").toLowerCase().replace(/^\s+|\s+$/g, "");
     if (!n) return false;
+    if (R_EXCLUDED_RE.test(n)) return true;
+    // Also catch substrings without separators (e.g. "FloralPNG", "SaveTheDate", "ClipArt1", "VectorSmartObject")
+    var compact = n.replace(/[\s_\-\.]+/g, "");
     if (
-        n === "background" || n === "bg" ||
-        /(^|[\s_\-.])(bg|background)($|[\s_\-.0-9])/.test(n) ||
-        n.indexOf("flower") !== -1 ||
-        n.indexOf("florel") !== -1 ||
-        n.indexOf("floral") !== -1 ||
-        n.indexOf("logo") !== -1 ||
-        n.indexOf("overlay") !== -1 ||
-        n.indexOf("shadow") !== -1 ||
-        n.indexOf("border") !== -1 ||
-        n.indexOf("stroke") !== -1 ||
-        n.indexOf("texture") !== -1 ||
-        n.indexOf("watermark") !== -1 ||
-        n.indexOf("clipart") !== -1 ||
-        n.indexOf("ornament") !== -1 ||
-        n.indexOf("ribbon") !== -1 ||
-        n.indexOf("divider") !== -1 ||
-        n.indexOf("sparkle") !== -1 ||
-        n.indexOf("bokeh") !== -1 ||
-        n.indexOf("flare") !== -1 ||
-        n.indexOf("vignette") !== -1 ||
-        n.indexOf("decor") !== -1 ||
-        n.indexOf("title") !== -1 ||
-        n.indexOf("quote") !== -1 ||
-        n.indexOf("leaf") !== -1 ||
-        n.indexOf("leaves") !== -1 ||
-        n.indexOf("heart") !== -1 ||
-        n.indexOf("badge") !== -1 ||
-        n.indexOf("sticker") !== -1
+        compact.indexOf("vectorsmartobject") !== -1 ||
+        compact.indexOf("flower") !== -1 ||
+        compact.indexOf("floral") !== -1 ||
+        compact.indexOf("florel") !== -1 ||
+        compact.indexOf("clipart") !== -1 ||
+        compact.indexOf("ornament") !== -1 ||
+        compact.indexOf("watermark") !== -1 ||
+        compact.indexOf("calligraphy") !== -1 ||
+        compact.indexOf("savethedate") !== -1 ||
+        compact.indexOf("background") !== -1 ||
+        compact.indexOf("decoration") !== -1 ||
+        compact.indexOf("mandala") !== -1 ||
+        compact.indexOf("butterfly") !== -1 ||
+        compact.indexOf("vignette") !== -1 ||
+        compact.indexOf("sparkle") !== -1 ||
+        compact.indexOf("bokeh") !== -1 ||
+        compact.indexOf("glitter") !== -1 ||
+        compact.indexOf("ribbon") !== -1 ||
+        compact.indexOf("overlay") !== -1 ||
+        compact.indexOf("texture") !== -1 ||
+        compact.indexOf("dropshadow") !== -1 ||
+        compact.indexOf("flourish") !== -1 ||
+        compact.indexOf("brush") !== -1
     ) {
         return true;
     }
@@ -143,7 +175,7 @@ function rIsExcludedFrameName(name) {
 }
 
 function rIsFrameNamed(name) {
-    return /(^|[\s_\-.])(frame|photo|slot|mask|placeholder|candid|hero)($|[\s_\-.0-9])/i.test(String(name || ""));
+    return /(^|[\s_\-\.])(frame|photo|slot|mask|placeholder|candid|hero|box|rect|img|pic)($|[\s_\-\.0-9])/i.test(String(name || ""));
 }
 
 function rGetBoundsPx(lyr) {
@@ -154,49 +186,293 @@ function rGetBoundsPx(lyr) {
     var bt = b[3].as("px");
     return {
         l: l, t: t, r: r, b: bt,
-        w: Math.max(1, r - l),
-        h: Math.max(1, bt - t),
+        w: Math.max(0, r - l),
+        h: Math.max(0, bt - t),
         cx: (l + r) / 2.0,
         cy: (t + bt) / 2.0
     };
 }
 
-function rCollectUsableFrames(doc, container, docW, docH, out) {
-    var MIN_DIM = Math.max(150, Math.min(docW, docH) * 0.08);
+// Check SOLIDFILL layer color via ActionManager (returns { ok, r, g, b, lum, sat, isBlack })
+function rGetSolidFillColorInfo(doc, lyr) {
+    try {
+        var prev = doc.activeLayer;
+        if (prev !== lyr) doc.activeLayer = lyr;
+        var ref = new ActionReference();
+        ref.putEnumerated(charIDToTypeID("Lyr "), charIDToTypeID("Ordn"), charIDToTypeID("Trgt"));
+        var desc = executeActionGet(ref);
+        var info = null;
+        if (desc.hasKey(charIDToTypeID("Adjs"))) {
+            var adjs = desc.getList(charIDToTypeID("Adjs"));
+            if (adjs.count > 0) {
+                var a0 = adjs.getObjectValue(0);
+                if (a0.hasKey(charIDToTypeID("Clr "))) {
+                    var clr = a0.getObjectValue(charIDToTypeID("Clr "));
+                    var rr = -1, gg = -1, bb = -1;
+                    if (clr.hasKey(charIDToTypeID("Rd  ")) && clr.hasKey(charIDToTypeID("Grn ")) && clr.hasKey(charIDToTypeID("Bl  "))) {
+                        rr = clr.getDouble(charIDToTypeID("Rd  "));
+                        gg = clr.getDouble(charIDToTypeID("Grn "));
+                        bb = clr.getDouble(charIDToTypeID("Bl  "));
+                    } else if (clr.hasKey(charIDToTypeID("Blck"))) {
+                        var c = clr.getDouble(charIDToTypeID("Cyn ")) / 100.0;
+                        var m = clr.getDouble(charIDToTypeID("Mgnt")) / 100.0;
+                        var y = clr.getDouble(charIDToTypeID("Ylw ")) / 100.0;
+                        var k = clr.getDouble(charIDToTypeID("Blck")) / 100.0;
+                        rr = 255.0 * (1.0 - c) * (1.0 - k);
+                        gg = 255.0 * (1.0 - m) * (1.0 - k);
+                        bb = 255.0 * (1.0 - y) * (1.0 - k);
+                    } else if (clr.hasKey(charIDToTypeID("Gry "))) {
+                        var gv = 255.0 * (1.0 - clr.getDouble(charIDToTypeID("Gry ")) / 100.0);
+                        rr = gv; gg = gv; bb = gv;
+                    }
+                    if (rr >= 0) {
+                        var lum = 0.299 * rr + 0.587 * gg + 0.114 * bb;
+                        var mx = Math.max(rr, Math.max(gg, bb));
+                        var mn = Math.min(rr, Math.min(gg, bb));
+                        var sat = mx - mn;
+                        info = { ok: true, r: rr, g: gg, b: bb, lum: lum, sat: sat, isBlack: (lum <= 110 && sat <= 55) };
+                    }
+                }
+            }
+        }
+        if (prev !== lyr) doc.activeLayer = prev;
+        return info;
+    } catch (e) {
+        return null;
+    }
+}
+
+// Verify vector mask / shape layer is a clean 4-corner rectangle (or slightly rounded rect), NEVER floral/text!
+function rCheckVectorRectMask(doc, lyr, box) {
+    try {
+        var prev = doc.activeLayer;
+        if (prev !== lyr) doc.activeLayer = lyr;
+        var vmPath = null;
+        for (var p = 0; p < doc.pathItems.length; p++) {
+            var pi = doc.pathItems[p];
+            try {
+                if (pi.kind === PathKind.VECTORMASK) {
+                    vmPath = pi;
+                    break;
+                }
+            } catch (ePk) {}
+        }
+        if (!vmPath || !vmPath.subPathItems || vmPath.subPathItems.length !== 1) {
+            if (prev !== lyr) doc.activeLayer = prev;
+            return { checked: Boolean(vmPath), isRect: false, reason: "multi_or_no_subpath" };
+        }
+        var sp = vmPath.subPathItems[0];
+        if (!sp.closed) {
+            if (prev !== lyr) doc.activeLayer = prev;
+            return { checked: true, isRect: false, reason: "open_path" };
+        }
+        var pts = sp.pathPoints;
+        var nPts = pts ? pts.length : 0;
+        // 4 points = pure rectangle/square; 8..12 points = rounded/beveled rect. Floral/text = 20..500+!
+        if (nPts < 4 || nPts > 12) {
+            if (prev !== lyr) doc.activeLayer = prev;
+            return { checked: true, isRect: false, reason: "too_many_points_" + nPts };
+        }
+        // Shoelace polygon area of anchor points vs bounding box area
+        var area2 = 0.0;
+        var minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+        for (var i = 0; i < nPts; i++) {
+            var a = pts[i].anchor;
+            var b = pts[(i + 1) % nPts].anchor;
+            area2 += (a[0] * b[1] - b[0] * a[1]);
+            if (a[0] < minX) minX = a[0];
+            if (a[0] > maxX) maxX = a[0];
+            if (a[1] < minY) minY = a[1];
+            if (a[1] > maxY) maxY = a[1];
+        }
+        var polyArea = Math.abs(area2) / 2.0;
+        var bbW = Math.max(1, maxX - minX);
+        var bbH = Math.max(1, maxY - minY);
+        var fillRatio = polyArea / (bbW * bbH);
+        if (prev !== lyr) doc.activeLayer = prev;
+        // Pure rect = 1.00, slightly rounded = 0.90..0.99, diamond = 0.50, circle = ~0.785
+        return { checked: true, isRect: fillRatio >= 0.84, fillRatio: fillRatio, points: nPts };
+    } catch (e) {
+        return { checked: false, isRect: false, reason: "err" };
+    }
+}
+
+// Helper: safely check whether [l,t,r,b] is 100% covered by active layer opaque pixels.
+// Subtracts layer transparency (Trsp) from the rect selection.
+// Only returns true when SbtF SUCCEEDS and resulting selection.bounds is empty!
+function rIsRegionSolidOnActiveLayer(doc, l, t, r, b) {
+    if (r <= l + 2 || b <= t + 2) return false;
+    try {
+        doc.selection.select([[l, t], [r, t], [r, b], [l, b]], SelectionType.REPLACE, 0, false);
+        var desc = new ActionDescriptor();
+        var refTr = new ActionReference();
+        refTr.putEnumerated(charIDToTypeID("Chnl"), charIDToTypeID("Chnl"), charIDToTypeID("Trsp"));
+        desc.putReference(charIDToTypeID("null"), refTr);
+        var refSel = new ActionReference();
+        refSel.putProperty(charIDToTypeID("Chnl"), charIDToTypeID("fsel"));
+        desc.putReference(charIDToTypeID("From"), refSel);
+        executeAction(charIDToTypeID("SbtF"), desc, DialogModes.NO);
+    } catch (eAct) {
+        // SbtF itself failed -> NEVER falsely approve as solid rectangle!
+        return false;
+    }
+    try {
+        var remBounds = doc.selection.bounds;
+        // Non-empty hole found! Only tolerate tiny <= 3px edge feather
+        var hw = remBounds[2].as("px") - remBounds[0].as("px");
+        var hh = remBounds[3].as("px") - remBounds[1].as("px");
+        return (hw <= 3 && hh <= 3);
+    } catch (eEmpty) {
+        // SbtF succeeded and selection is now empty -> 100% SOLID OPAQUE!
+        return true;
+    }
+}
+
+// Fast, zero-new-document solidity check for NORMAL/SMARTOBJECT pixel layers.
+// Rejects floral PNGs, calligraphy text, clipart, ovals, circles, hearts, borders with holes!
+function rIsSolidRectangularPixelLayer(doc, lyr, box, docW, docH) {
+    var prevLayer = doc.activeLayer;
+    var hadSel = false;
+    var selBounds = null;
+    try { selBounds = doc.selection.bounds; hadSel = true; } catch (eNS) {}
+    var ok = false;
+    try {
+        doc.activeLayer = lyr;
+        var vl = Math.max(0, box.l);
+        var vt = Math.max(0, box.t);
+        var vr = Math.min(docW, box.r);
+        var vb = Math.min(docH, box.b);
+        var vw = vr - vl;
+        var vh = vb - vt;
+        if (vw < 40 || vh < 40) return false;
+
+        // Inset slightly (7% of shorter side, clamped 6..40px) to allow tiny rounded corners/AA
+        // while STRICTLY catching circles/ovals (empty at ~15% from corner), florals, text, clipart!
+        var inset = Math.max(6, Math.min(40, Math.min(vw, vh) * 0.075));
+        var il = vl + inset;
+        var it = vt + inset;
+        var ir = vr - inset;
+        var ib = vb - inset;
+        if (ir <= il + 10 || ib <= it + 10) return false;
+
+        // Check 1: Full inset rectangle is solid (zero holes in center/sides/near-corners!)
+        var coreSolid = rIsRegionSolidOnActiveLayer(doc, il, it, ir, ib);
+        if (coreSolid) {
+            ok = true;
+        } else {
+            // Check 2: Slightly deeper inset (11%) only if all 4 inner corners + center pass?
+            // Keep it strict: floral/text fails even 11% corner check!
+            var inset2 = Math.max(10, Math.min(55, Math.min(vw, vh) * 0.105));
+            var il2 = vl + inset2;
+            var it2 = vt + inset2;
+            var ir2 = vr - inset2;
+            var ib2 = vb - inset2;
+            var patch = Math.max(10, Math.min(30, Math.min(vw, vh) * 0.06));
+            var cx = (vl + vr) / 2.0;
+            var cy = (vt + vb) / 2.0;
+            ok = (
+                rIsRegionSolidOnActiveLayer(doc, il2, it2, il2 + patch, it2 + patch) &&
+                rIsRegionSolidOnActiveLayer(doc, ir2 - patch, it2, ir2, it2 + patch) &&
+                rIsRegionSolidOnActiveLayer(doc, il2, ib2 - patch, il2 + patch, ib2) &&
+                rIsRegionSolidOnActiveLayer(doc, ir2 - patch, ib2 - patch, ir2, ib2) &&
+                rIsRegionSolidOnActiveLayer(doc, cx - patch / 2.0, cy - patch / 2.0, cx + patch / 2.0, cy + patch / 2.0)
+            );
+        }
+    } catch (e) {
+        ok = false;
+    } finally {
+        try {
+            if (hadSel && selBounds) {
+                doc.selection.select([
+                    [selBounds[0].as("px"), selBounds[1].as("px")],
+                    [selBounds[2].as("px"), selBounds[1].as("px")],
+                    [selBounds[2].as("px"), selBounds[3].as("px")],
+                    [selBounds[0].as("px"), selBounds[3].as("px")]
+                ], SelectionType.REPLACE, 0, false);
+            } else {
+                doc.selection.deselect();
+            }
+        } catch (eSR) {}
+        try { doc.activeLayer = prevLayer; } catch (eLR) {}
+    }
+    return ok;
+}
+
+// Verify pixel layer's TRUE color is black/dark neutral (temporarily duplicates to top, samples, removes!)
+function rIsPixelLayerBlackMask(doc, lyr, box, docW, docH) {
+    if (doc.colorSamplers.length >= 4) {
+        // Cannot safely add sampler without disturbing user samplers — skip strict color reject
+        return { checked: false, isBlack: false };
+    }
+    var prevLayer = doc.activeLayer;
+    var dup = null;
+    var smp = null;
+    try {
+        // Duplicate candidate to very top so NO overlay/text/bg layer alters color sampling
+        dup = lyr.duplicate(doc.layers[0], ElementPlacement.PLACEBEFORE);
+        if (!dup) return { checked: false, isBlack: false };
+        try { dup.visible = true; dup.opacity = 100; dup.blendMode = BlendMode.NORMAL; } catch (eD) {}
+        var cx = Math.max(2, Math.min(docW - 2, box.cx));
+        var cy = Math.max(2, Math.min(docH - 2, box.cy));
+        var vx = Math.max(2, Math.min(docW - 2, Math.max(0, box.l) + (Math.min(docW, box.r) - Math.max(0, box.l)) * 0.25));
+        var vy = Math.max(2, Math.min(docH - 2, Math.max(0, box.t) + (Math.min(docH, box.b) - Math.max(0, box.t)) * 0.25));
+        smp = doc.colorSamplers.add([new UnitValue(cx, "px"), new UnitValue(cy, "px")]);
+        var c1 = smp.color.rgb;
+        var lum1 = 0.299 * c1.red + 0.587 * c1.green + 0.114 * c1.blue;
+        var sat1 = Math.max(c1.red, Math.max(c1.green, c1.blue)) - Math.min(c1.red, Math.min(c1.green, c1.blue));
+        smp.move([new UnitValue(vx, "px"), new UnitValue(vy, "px")]);
+        var c2 = smp.color.rgb;
+        var lum2 = 0.299 * c2.red + 0.587 * c2.green + 0.114 * c2.blue;
+        var sat2 = Math.max(c2.red, Math.max(c2.green, c2.blue)) - Math.min(c2.red, Math.min(c2.green, c2.blue));
+        // Solid uniform dark/black mask (not bright pink/gold floral, not white card!)
+        var uniform = Math.abs(lum1 - lum2) <= 45;
+        var isBlack = uniform && lum1 <= 115 && lum2 <= 115 && sat1 <= 55 && sat2 <= 55;
+        return { checked: true, isBlack: isBlack, lum: Math.round((lum1 + lum2) / 2.0), sat: Math.round((sat1 + sat2) / 2.0) };
+    } catch (e) {
+        return { checked: false, isBlack: false };
+    } finally {
+        try { if (smp) smp.remove(); } catch (eS) {}
+        try { if (dup) dup.remove(); } catch (eR) {}
+        try { doc.activeLayer = prevLayer; } catch (eL) {}
+    }
+}
+
+function rCollectUsableFrames(doc, container, docW, docH, out, parentExcluded, strictBlackRect) {
+    var MIN_W = Math.max(160, docW * 0.06);
+    var MIN_H = Math.max(160, docH * 0.14);
     var MIN_AREA = docW * docH * 0.015;
-    var MIN_EXPLICIT_AREA = docW * docH * 0.005;
     var layers = container.layers;
     for (var i = 0; i < layers.length; i++) {
         var lyr = layers[i];
         if (!lyr) continue;
+        var nm = String(lyr.name || "");
+
         if (lyr.typename === "LayerSet") {
             try {
                 if (!lyr.visible || lyr.allLocked) continue;
             } catch (eG) { continue; }
-            rCollectUsableFrames(doc, lyr, docW, docH, out);
+            var grpExcl = parentExcluded || rIsExcludedName(nm);
+            // Skip entire decorative LayerSets (Flowers / Text / Clipart / Decor / BG / Overlay)
+            if (grpExcl) continue;
+            rCollectUsableFrames(doc, lyr, docW, docH, out, false, strictBlackRect);
             continue;
         }
+
+        if (parentExcluded) continue;
+
+        var k = null;
         try {
             if (!lyr.visible || lyr.allLocked || lyr.isBackgroundLayer) continue;
             if (rIsClipped(lyr)) continue;
-            if (lyr.opacity < 90) continue;
-            var k = lyr.kind;
+            if (lyr.opacity < 95) continue;
+            if (lyr.blendMode !== BlendMode.NORMAL) continue;
+            k = lyr.kind;
+            // ONLY Shape (SOLIDFILL), Pixel (NORMAL), or SmartObject — NEVER TEXT or Adjustments!
             if (k !== LayerKind.NORMAL && k !== LayerKind.SOLIDFILL && k !== LayerKind.SMARTOBJECT) continue;
         } catch (eS) { continue; }
 
-        var nm = String(lyr.name || "");
-        var isSO = (k === LayerKind.SMARTOBJECT);
-        var hasClipAbove = false;
-        try {
-            if (i > 0 && layers[i - 1].typename === "ArtLayer" && rIsClipped(layers[i - 1])) {
-                hasClipAbove = true;
-            }
-        } catch (eC) {}
-        var frameNamed = rIsFrameNamed(nm);
-        var hasMask = rHasUserMask(doc, lyr);
-
-        if (rIsExcludedFrameName(nm) && !frameNamed) continue;
-        if (isSO && rIsVectorSmartObjectDecor(nm)) continue;
+        // STRICT: NEVER let frameNamed bypass an excluded decorative/text/floral/bg name!
+        if (rIsExcludedName(nm)) continue;
 
         var box = null;
         try { box = rGetBoundsPx(lyr); } catch (eB) { continue; }
@@ -207,33 +483,108 @@ function rCollectUsableFrames(doc, container, docW, docH, out) {
         var vw = Math.max(0, vr - vl);
         var vh = Math.max(0, vb - vt);
         var va = vw * vh;
+
+        if (vw < MIN_W || vh < MIN_H || va < MIN_AREA) continue;
+        // Reject full-spread or full-page backgrounds
+        if (vw >= docW * 0.72) continue;
+        if (vw >= docW * 0.85 && vh >= docH * 0.85) continue;
+        if (vw >= docW * 0.49 && vh >= docH * 0.96) continue;
+
+        // STRICT photo-mask aspect ratio: 1:1 (1.0), 4:3 (1.33), 5:7 (1.40), 6:4 / 10:15 (1.50), up to 1.78!
+        // Rejects thin banners, borders, dividers, strips!
         var aspect = (vw > 0 && vh > 0) ? Math.max(vw / vh, vh / vw) : 999;
+        if (aspect > 1.78) continue;
 
-        if (vw < 150 || vh < 150 || aspect > 6.0) continue;
+        var isSO = (k === LayerKind.SMARTOBJECT);
+        var isSolidFill = (k === LayerKind.SOLIDFILL);
+        var hasClipAbove = false;
+        try {
+            if (i > 0 && layers[i - 1].typename === "ArtLayer" && rIsClipped(layers[i - 1])) {
+                hasClipAbove = true;
+            }
+        } catch (eC) {}
+        var frameNamed = rIsFrameNamed(nm);
+        var hasVMask = rHasVectorMask(doc, lyr);
+        var hasUMask = rHasUserMask(doc, lyr);
 
-        var isExplicit = frameNamed || hasClipAbove || hasMask || (isSO && va >= MIN_AREA && va < docW * docH * 0.85);
-        if (isExplicit) {
-            if (va < MIN_EXPLICIT_AREA) continue;
+        // STRICT shape & color verification (NEVER accept floral PNG, text outline, clipart, colored decor!)
+        var isConfirmedRect = false;
+        var isBlackMask = false;
+
+        if (isSolidFill) {
+            var vmChk = rCheckVectorRectMask(doc, lyr, box);
+            if (vmChk.checked && !vmChk.isRect) continue; // Multi-path / curved / floral / text shape REJECTED!
+            if (vmChk.isRect) isConfirmedRect = true;
+
+            var clrInfo = rGetSolidFillColorInfo(doc, lyr);
+            if (clrInfo && clrInfo.ok) {
+                isBlackMask = clrInfo.isBlack;
+                // Strict mode: reject bright colored/pink/gold decor shapes unless a photo is already clipped!
+                if (strictBlackRect && !isBlackMask && !hasClipAbove) continue;
+            } else if (strictBlackRect && !hasClipAbove && !frameNamed) {
+                continue;
+            }
         } else {
-            if (vw < MIN_DIM || vh < MIN_DIM || va < MIN_AREA) continue;
-            if (vw >= docW * 0.90 && vh >= docH * 0.90) continue;
-            if (vw >= docW * 0.48 && vh >= docH * 0.97) continue;
+            // NORMAL or SMARTOBJECT:
+            // If it has a vector mask, verify it's a 4..12 point clean rectangle first!
+            if (hasVMask) {
+                var vmChk2 = rCheckVectorRectMask(doc, lyr, box);
+                if (vmChk2.checked && !vmChk2.isRect) continue;
+                if (vmChk2.isRect) isConfirmedRect = true;
+            }
+            // SmartObjects without a clipped photo or explicit frame name are very often floral/vector clipart PNGs!
+            if (isSO && strictBlackRect && !hasClipAbove && !frameNamed && !isConfirmedRect) {
+                continue;
+            }
+            // Solidity check: rejects floral PNGs, text, clipart, ovals, hearts, brushes, borders with holes!
+            if (!isConfirmedRect) {
+                if (!rIsSolidRectangularPixelLayer(doc, lyr, box, docW, docH)) continue;
+                isConfirmedRect = true;
+            }
+            // Color check on un-clipped pixel masks: MUST be solid black/dark neutral!
+            if (!hasClipAbove && strictBlackRect) {
+                var pxClr = rIsPixelLayerBlackMask(doc, lyr, box, docW, docH);
+                if (pxClr.checked) {
+                    isBlackMask = pxClr.isBlack;
+                    if (!isBlackMask) continue; // Reject colored floral/gold/white graphic boxes!
+                } else if (!frameNamed) {
+                    continue;
+                }
+            } else if (hasClipAbove) {
+                isBlackMask = true; // Proven live photo mask slot
+            }
         }
 
-        var score = 1;
-        if (frameNamed) score += 10;
-        if (hasClipAbove) score += 8;
-        if (hasMask) score += 6;
-        if (isSO) score += 5;
+        if (!isConfirmedRect) continue;
+
+        var score = 10;
+        if (isBlackMask) score += 20;
+        if (hasClipAbove) score += 15;
+        if (isSolidFill) score += 12;
+        if (frameNamed) score += 8;
+        if (hasUMask) score += 4;
+
+        var orient = rOrientOf(vw, vh);
+        var halfSheetArea = (docW * 0.5) * docH;
+        // Candid big hero frame: >= 32% of one half-sheet (e.g., 10x15 on 12x18 half-sheet = 69%!)
+        var isHeroCandid = (va >= halfSheetArea * 0.32);
 
         out.push({
             layer: lyr,
             id: rGetLayerId(doc, lyr),
             name: nm,
             box: box,
+            vw: vw,
+            vh: vh,
             area: va,
+            aspect: aspect,
+            orient: orient,
+            page: (box.cx <= docW / 2.0 ? 0 : 1),
+            isHeroCandid: isHeroCandid,
+            isBlackMask: isBlackMask,
+            isSolidFill: isSolidFill,
             isSO: isSO,
-            hasMask: hasMask,
+            hasMask: hasUMask || hasVMask,
             hasClipAbove: hasClipAbove,
             frameNamed: frameNamed,
             score: score
@@ -254,19 +605,39 @@ function rSortFramesVisual(entries, docW) {
     return entries;
 }
 
-function rDetectFrames(doc) {
+function rDetectFrames(doc, strictBlackRect) {
     var docW = doc.width.as("px");
     var docH = doc.height.as("px");
+    var useStrict = (strictBlackRect !== false); // DEFAULT: TRUE!
     var all = [];
-    rCollectUsableFrames(doc, doc, docW, docH, all);
+    rCollectUsableFrames(doc, doc, docW, docH, all, false, useStrict);
 
-    var strong = [];
+    // If strict black-rect found real frames, NEVER dilute with weaker guesses!
+    var confirmed = [];
     for (var i = 0; i < all.length; i++) {
-        if (all[i].frameNamed || all[i].hasClipAbove || all[i].hasMask || all[i].isSO) {
-            strong.push(all[i]);
+        if (all[i].isBlackMask || all[i].hasClipAbove || all[i].isSolidFill) {
+            confirmed.push(all[i]);
         }
     }
-    var chosen = (strong.length >= 1) ? strong : all;
+    var chosen = (confirmed.length >= 1) ? confirmed : all;
+
+    // Also tag the single largest frame on each half-page if >= 28% of half-sheet as hero candid candidate
+    var halfArea = (docW * 0.5) * docH;
+    var bestPage = [-1, -1];
+    var bestArea = [0, 0];
+    for (var j = 0; j < chosen.length; j++) {
+        var p = chosen[j].page;
+        if (chosen[j].area > bestArea[p]) {
+            bestArea[p] = chosen[j].area;
+            bestPage[p] = j;
+        }
+    }
+    for (var pg = 0; pg < 2; pg++) {
+        if (bestPage[pg] >= 0 && bestArea[pg] >= halfArea * 0.28) {
+            chosen[bestPage[pg]].isHeroCandid = true;
+        }
+    }
+
     return rSortFramesVisual(chosen, docW);
 }
 
@@ -339,6 +710,78 @@ function rCoverFit(doc, lyr, box) {
     lyr.translate(new UnitValue(dx, "px"), new UnitValue(dy, "px"));
 }
 
+// Build lookup map of photo_meta passed by Python remote_actions.py
+function rBuildMetaMap(photoMetaList) {
+    var map = {};
+    if (photoMetaList && photoMetaList.length) {
+        for (var i = 0; i < photoMetaList.length; i++) {
+            var m = photoMetaList[i];
+            if (m && m.path) {
+                map[rNormPathKey(m.path)] = m;
+            }
+        }
+    }
+    return map;
+}
+
+// Choose best unused frame for a single photo respecting:
+//   - STRICT orientation (V->V, H->H, never crossed!)
+//   - Candid -> largest half-sheet hero frame first!
+//   - Group  -> horizontal frame on preferredGroupPage (keeps group photos together!)
+//   - Priority order -> lowest visual reading index among equally suitable frames!
+function rPickBestFrameIndex(photoItem, frames, usedFrameFlags, strictOrient, candidBigFrame, preferredGroupPage) {
+    var bestIdx = -1;
+    var bestScore = -999999;
+
+    for (var fi = 0; fi < frames.length; fi++) {
+        if (usedFrameFlags[fi]) continue;
+        var fr = frames[fi];
+
+        // 1. STRICT orientation check
+        if (strictOrient && photoItem.orient) {
+            if (photoItem.orient === "V" && fr.orient !== "V") continue;
+            if (photoItem.orient === "H" && fr.orient !== "H") continue;
+        }
+
+        var sc = 0;
+        // Exact orientation match reward (also helps square prefer square)
+        if (photoItem.orient === fr.orient) sc += 500;
+        else if (photoItem.orient === "S" && fr.aspect <= 1.38) sc += 300;
+
+        // 2. Candid ALWAYS prefers big half-sheet frame (10x15 style)
+        if (photoItem.isCandid && candidBigFrame) {
+            if (fr.isHeroCandid) sc += 10000;
+            sc += Math.min(4000, Math.round(fr.area / 5000));
+        } else if (photoItem.isGroup) {
+            // 3. Group photos stay TOGETHER on same half-sheet horizontal frames (prefer bigger horizontal)
+            if (preferredGroupPage >= 0 && fr.page === preferredGroupPage) sc += 5000;
+            if (fr.orient === "H") sc += 1000;
+            // Avoid stealing a hero candid frame if another horizontal frame exists
+            if (fr.isHeroCandid) sc -= 500;
+            sc += Math.min(800, Math.round(fr.area / 10000));
+        } else {
+            // Traditional photo: preserve visual reading order (1 -> 2 -> 3 -> 4),
+            // keeping hero candid frames available if candid shots also exist
+            if (candidBigFrame && fr.isHeroCandid) sc -= 600;
+            sc -= fi * 10;
+        }
+
+        // Aspect closeness tie-breaker
+        if (photoItem.w > 0 && photoItem.h > 0) {
+            var pAsp = photoItem.w / photoItem.h;
+            var fAsp = fr.vw / fr.vh;
+            var diff = Math.abs(pAsp - fAsp);
+            sc -= Math.round(diff * 80);
+        }
+
+        if (sc > bestScore) {
+            bestScore = sc;
+            bestIdx = fi;
+        }
+    }
+    return bestIdx;
+}
+
 // ---------------------------------------------------------------------------
 // REQUIRED PUBLIC REMOTE FUNCTIONS
 // ---------------------------------------------------------------------------
@@ -405,31 +848,40 @@ function remoteSelectMaskFrames(count) {
         return { ok: false, error: "No open PSD document." };
     }
     var doc = app.activeDocument;
-    var frames = rDetectFrames(doc);
-    if (!frames.length) {
-        return { ok: false, masks_found: 0, selected: 0, error: "No usable mask/Smart Object frames found." };
-    }
-    var want = Math.max(1, Number(count || frames.length));
-    if (want > frames.length) want = frames.length;
+    var prevDialogs = app.displayDialogs;
+    var prevRuler = app.preferences.rulerUnits;
+    app.displayDialogs = DialogModes.NO;
+    app.preferences.rulerUnits = Units.PIXELS;
+    try {
+        var frames = rDetectFrames(doc, true);
+        if (!frames.length) {
+            return { ok: false, masks_found: 0, selected: 0, error: "No solid black rectangular photo masks found (floral/text/clipart excluded)." };
+        }
+        var want = Math.max(1, Number(count || frames.length));
+        if (want > frames.length) want = frames.length;
 
-    var ids = [];
-    var names = [];
-    for (var i = 0; i < want; i++) {
-        if (frames[i].id >= 0) ids.push(frames[i].id);
-        names.push(frames[i].name);
+        var ids = [];
+        var names = [];
+        for (var i = 0; i < want; i++) {
+            if (frames[i].id >= 0) ids.push(frames[i].id);
+            names.push(frames[i].name + " [" + frames[i].orient + (frames[i].isHeroCandid ? ",BIG" : "") + "]");
+        }
+        var okSel = ids.length ? rSelectLayerIdsMulti(ids) : false;
+        if (!okSel && frames.length) {
+            try { doc.activeLayer = frames[0].layer; okSel = true; } catch (eF) {}
+        }
+        try { app.refresh(); } catch (eR) {}
+        return {
+            ok: okSel,
+            masks_found: frames.length,
+            selected: want,
+            names: names,
+            message: "Selected " + want + "/" + frames.length + " black rect mask(s)."
+        };
+    } finally {
+        app.preferences.rulerUnits = prevRuler;
+        app.displayDialogs = prevDialogs;
     }
-    var okSel = ids.length ? rSelectLayerIdsMulti(ids) : false;
-    if (!okSel && frames.length) {
-        try { doc.activeLayer = frames[0].layer; okSel = true; } catch (eF) {}
-    }
-    try { app.refresh(); } catch (eR) {}
-    return {
-        ok: okSel,
-        masks_found: frames.length,
-        selected: want,
-        names: names,
-        message: "Selected " + want + "/" + frames.length + " frame(s)."
-    };
 }
 
 function remoteFindPhotoByNumber(numbers, folderPath) {
@@ -460,49 +912,173 @@ function remoteFindPhotoByNumber(numbers, folderPath) {
     return { ok: out.length > 0, found: out, count: out.length };
 }
 
-function remotePlacePhotosIntoMasks(photoPaths) {
+function remotePlacePhotosIntoMasks(photoPaths, options) {
     if (!app.documents.length) {
         return { ok: false, error: "No open PSD document." };
     }
     if (!photoPaths || !photoPaths.length) {
         return { ok: false, error: "No photo paths supplied." };
     }
-    var doc = app.activeDocument;
-    var frames = rDetectFrames(doc);
-    if (!frames.length) {
-        return { ok: false, masks_found: 0, error: "No usable mask/frame layers detected." };
-    }
 
+    var opts = options || {};
+    var strictOrient = (opts.strict_orientation !== false);         // DEFAULT: TRUE
+    var strictBlackRect = (opts.strict_rect_black_mask !== false);  // DEFAULT: TRUE
+    var candidBigFrame = (opts.candid_big_frame !== false);         // DEFAULT: TRUE
+    var keepGroupTogether = (opts.keep_group_together !== false);   // DEFAULT: TRUE
+    var metaMap = rBuildMetaMap(opts.photo_meta);
+
+    var doc = app.activeDocument;
     var prevDialogs = app.displayDialogs;
     var prevRuler = app.preferences.rulerUnits;
     app.displayDialogs = DialogModes.NO;
     app.preferences.rulerUnits = Units.PIXELS;
 
     var placedPaths = [];
+    var skippedOrientation = [];
     var failed = [];
+    var frames = [];
+
     try {
-        // Strict priority order: photo 1 -> frame 1, photo 2 -> frame 2, ...
-        // If fewer photos than frames (e.g. 4 photos in 8-frame PSD), remaining frames stay untouched/empty!
-        var count = Math.min(photoPaths.length, frames.length);
-        for (var i = 0; i < count; i++) {
-            var pf = new File(String(photoPaths[i]).replace(/\\/g, "/"));
-            if (!pf.exists) {
-                failed.push("Missing: " + rFileNameOnly(photoPaths[i]));
+        frames = rDetectFrames(doc, strictBlackRect);
+        if (!frames.length) {
+            return {
+                ok: false,
+                masks_found: 0,
+                placed: 0,
+                placed_paths: [],
+                skipped_orientation: [],
+                error: "No solid black rectangular photo masks found (floral/text/clipart/background excluded)."
+            };
+        }
+
+        // Build ordered photo worklist keeping caller pick order index
+        var workItems = [];
+        for (var p = 0; p < photoPaths.length; p++) {
+            var pStr = String(photoPaths[p]);
+            var pfCheck = new File(pStr.replace(/\\/g, "/"));
+            if (!pfCheck.exists) {
+                failed.push("Missing: " + rFileNameOnly(pStr));
                 continue;
             }
-            var fr = frames[i];
+            var m = metaMap[rNormPathKey(pStr)] || {};
+            var orient = "";
+            if (m.orientation) {
+                var mo = String(m.orientation).toUpperCase();
+                if (mo.charAt(0) === "V" || mo.charAt(0) === "P") orient = "V";
+                else if (mo.charAt(0) === "H" || mo.charAt(0) === "L") orient = "H";
+                else if (mo.charAt(0) === "S") orient = "S";
+            }
+            if (!orient && m.width > 0 && m.height > 0) {
+                orient = rOrientOf(Number(m.width), Number(m.height));
+            }
+            var isCandid = Boolean(m.is_candid || String(m.kind || "").toLowerCase() === "candid" || /candid/i.test(pStr));
+            var isGroup = Boolean(m.is_group || rIsGroupFileName(pStr));
+            workItems.push({
+                path: pStr,
+                file: pfCheck,
+                pickIdx: p,
+                w: Number(m.width || 0),
+                h: Number(m.height || 0),
+                orient: orient,
+                isCandid: isCandid,
+                isGroup: isGroup
+            });
+        }
+
+        // Order pass:
+        //   1. Candid photos first (so they ALWAYS claim the big half-sheet 10x15 frames!)
+        //   2. Group photos together (so they cluster onto the same half-sheet horizontal frames!)
+        //   3. Remaining photos in exact 1 -> 2 -> 3 -> 4 pick order!
+        var candidItems = [];
+        var groupItems = [];
+        var regularItems = [];
+        for (var wi = 0; wi < workItems.length; wi++) {
+            var it = workItems[wi];
+            if (candidBigFrame && it.isCandid) candidItems.push(it);
+            else if (keepGroupTogether && it.isGroup) groupItems.push(it);
+            else regularItems.push(it);
+        }
+        var orderedQueue = candidItems.concat(groupItems).concat(regularItems);
+
+        // Determine preferred half-sheet page for group photos (the page with the MOST non-hero horizontal frames)
+        var preferredGroupPage = -1;
+        if (keepGroupTogether && groupItems.length > 0) {
+            var hCount = [0, 0];
+            for (var fi = 0; fi < frames.length; fi++) {
+                if (frames[fi].orient === "H" && !frames[fi].isHeroCandid) {
+                    hCount[frames[fi].page]++;
+                }
+            }
+            if (hCount[0] > 0 || hCount[1] > 0) {
+                preferredGroupPage = (hCount[1] > hCount[0]) ? 1 : 0;
+            }
+        }
+
+        var usedFrameFlags = [];
+        for (var uf = 0; uf < frames.length; uf++) usedFrameFlags.push(false);
+
+        for (var q = 0; q < orderedQueue.length; q++) {
+            var ph = orderedQueue[q];
+
+            // If we have orientation metadata, pick exact matching unused frame BEFORE placing!
+            var targetIdx = -1;
+            if (ph.orient) {
+                targetIdx = rPickBestFrameIndex(
+                    ph, frames, usedFrameFlags, strictOrient, candidBigFrame,
+                    (keepGroupTogether && ph.isGroup) ? preferredGroupPage : -1
+                );
+                if (targetIdx < 0) {
+                    skippedOrientation.push(rFileNameOnly(ph.path) + " (" + ph.orient + ")");
+                    continue;
+                }
+            } else {
+                // No metadata fallback: find first unused frame, place, and verify orientation from actual layer pixels!
+                for (var fTry = 0; fTry < frames.length; fTry++) {
+                    if (!usedFrameFlags[fTry]) { targetIdx = fTry; break; }
+                }
+                if (targetIdx < 0) {
+                    skippedOrientation.push(rFileNameOnly(ph.path) + " (no free frame)");
+                    continue;
+                }
+            }
+
+            var fr = frames[targetIdx];
             var oldClips = rGetClippedAbove(fr.layer);
+            var placed = null;
             try {
                 doc.activeLayer = fr.layer;
                 var desc = new ActionDescriptor();
-                desc.putPath(charIDToTypeID("null"), pf);
+                desc.putPath(charIDToTypeID("null"), ph.file);
                 desc.putEnumerated(charIDToTypeID("FTcs"), charIDToTypeID("QCSt"), charIDToTypeID("Qcsa"));
                 executeAction(charIDToTypeID("Plc "), desc, DialogModes.NO);
-                var placed = doc.activeLayer;
+                placed = doc.activeLayer;
                 if (!placed || placed === fr.layer) {
                     failed.push("Place failed on " + fr.name);
                     continue;
                 }
+
+                // Runtime safety net: if caller didn't supply metadata, verify actual placed layer orientation NOW!
+                if (!ph.orient && strictOrient) {
+                    var pbCheck = rGetBoundsPx(placed);
+                    var realOrient = rOrientOf(pbCheck.w, pbCheck.h);
+                    if ((realOrient === "V" && fr.orient !== "V") || (realOrient === "H" && fr.orient !== "H")) {
+                        // Search for a matching unused frame!
+                        var altIdx = rPickBestFrameIndex(
+                            { w: pbCheck.w, h: pbCheck.h, orient: realOrient, isCandid: ph.isCandid, isGroup: ph.isGroup },
+                            frames, usedFrameFlags, true, candidBigFrame,
+                            (keepGroupTogether && ph.isGroup) ? preferredGroupPage : -1
+                        );
+                        if (altIdx < 0) {
+                            try { placed.remove(); } catch (eRmO) {}
+                            skippedOrientation.push(rFileNameOnly(ph.path) + " (" + realOrient + ")");
+                            continue;
+                        }
+                        targetIdx = altIdx;
+                        fr = frames[altIdx];
+                        oldClips = rGetClippedAbove(fr.layer);
+                    }
+                }
+
                 // Guarantee Smart Object even if Photoshop Place preference rasterizes
                 try {
                     if (placed.kind !== LayerKind.SMARTOBJECT) {
@@ -532,9 +1108,13 @@ function remotePlacePhotosIntoMasks(photoPaths) {
                         }
                     } catch (eOld) {}
                 }
-                placedPaths.push(String(photoPaths[i]));
+                usedFrameFlags[targetIdx] = true;
+                placedPaths.push(ph.path);
             } catch (ePlc) {
-                failed.push(rFileNameOnly(photoPaths[i]) + ": " + (ePlc.message || ePlc));
+                if (placed && placed !== fr.layer) {
+                    try { placed.remove(); } catch (eRmE) {}
+                }
+                failed.push(rFileNameOnly(ph.path) + ": " + (ePlc.message || ePlc));
             }
         }
         try { app.refresh(); } catch (eRef) {}
@@ -542,7 +1122,12 @@ function remotePlacePhotosIntoMasks(photoPaths) {
         app.preferences.rulerUnits = prevRuler;
         app.displayDialogs = prevDialogs;
     }
+
     var remaining = Math.max(0, frames.length - placedPaths.length);
+    var msg = "Placed " + placedPaths.length + "/" + frames.length + " black rect mask(s) (" + remaining + " left empty).";
+    if (skippedOrientation.length > 0) {
+        msg += " Skipped " + skippedOrientation.length + " (orientation mismatch: " + skippedOrientation.join(", ") + ").";
+    }
     return {
         ok: placedPaths.length > 0 && failed.length === 0,
         placed: placedPaths.length,
@@ -550,8 +1135,9 @@ function remotePlacePhotosIntoMasks(photoPaths) {
         masks_found: frames.length,
         remaining_empty: remaining,
         placed_paths: placedPaths,
+        skipped_orientation: skippedOrientation,
         failed: failed,
-        message: "Placed " + placedPaths.length + "/" + frames.length + " frame(s) in exact order (" + remaining + " left empty).",
+        message: msg,
         error: failed.join("; ")
     };
 }
@@ -644,9 +1230,20 @@ function remoteGetDocumentStatus() {
     if (!app.documents.length) {
         return { ok: true, has_document: false, document: "", width_px: 0, height_px: 0, masks_found: 0 };
     }
+    var prevDialogs = app.displayDialogs;
+    var prevRuler = app.preferences.rulerUnits;
+    app.displayDialogs = DialogModes.NO;
+    app.preferences.rulerUnits = Units.PIXELS;
     try {
         var doc = app.activeDocument;
-        var frames = rDetectFrames(doc);
+        var frames = rDetectFrames(doc, true);
+        var vCnt = 0, hCnt = 0, sCnt = 0, heroCnt = 0;
+        for (var i = 0; i < frames.length; i++) {
+            if (frames[i].orient === "V") vCnt++;
+            else if (frames[i].orient === "H") hCnt++;
+            else sCnt++;
+            if (frames[i].isHeroCandid) heroCnt++;
+        }
         return {
             ok: true,
             has_document: true,
@@ -654,9 +1251,16 @@ function remoteGetDocumentStatus() {
             width_px: Math.round(doc.width.as("px")),
             height_px: Math.round(doc.height.as("px")),
             masks_found: frames.length,
+            vertical_masks: vCnt,
+            horizontal_masks: hCnt,
+            square_masks: sCnt,
+            hero_candid_masks: heroCnt,
             layers_count: doc.layers.length
         };
     } catch (e) {
         return { ok: false, has_document: false, error: String(e.message || e) };
+    } finally {
+        app.preferences.rulerUnits = prevRuler;
+        app.displayDialogs = prevDialogs;
     }
 }

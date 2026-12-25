@@ -914,6 +914,40 @@ class RemoteActionEngine:
             allow_fewer = bool(p.get("allow_fewer_photos", True))
             leave_empty = bool(p.get("leave_remaining_empty", True))
             priority_order = bool(p.get("priority_order", True))
+            strict_orientation = bool(p.get("strict_orientation", True))
+            strict_rect_black_mask = bool(p.get("strict_rect_black_mask", True))
+            candid_big_frame = bool(p.get("candid_big_frame", True))
+            keep_group_together = bool(p.get("keep_group_together", True))
+
+            # Build EXIF-accurate photo_meta so Photoshop matches V->V, H->H, Candid->Big Half-Sheet, Group->Together!
+            caller_meta_map: dict[str, dict[str, Any]] = {}
+            raw_meta = p.get("photo_meta")
+            if isinstance(raw_meta, list):
+                for rm in raw_meta:
+                    if isinstance(rm, dict) and rm.get("path"):
+                        caller_meta_map[os.path.normcase(os.path.normpath(str(rm["path"])))] = rm
+            raw_kinds = p.get("photo_kinds") if isinstance(p.get("photo_kinds"), dict) else {}
+            candid_dir = getattr(self.app, "current_candid_folder", "") if self.app is not None else ""
+            candid_dir_norm = os.path.normcase(os.path.normpath(candid_dir)) if candid_dir else ""
+
+            photo_meta: list[dict[str, Any]] = []
+            for fp in safe_paths:
+                nk = os.path.normcase(os.path.normpath(fp))
+                cm = caller_meta_map.get(nk, {})
+                probed = self._probe_photo_meta(fp)
+                kind_hint = str(cm.get("kind") or raw_kinds.get(fp) or raw_kinds.get(nk) or "").lower()
+                in_candid_dir = bool(candid_dir_norm and nk.startswith(candid_dir_norm))
+                is_candid = bool(cm.get("is_candid") or kind_hint == "candid" or in_candid_dir or ("candid" in fp.lower()))
+                is_group = bool(cm.get("is_group") or probed.get("is_group"))
+                photo_meta.append({
+                    "path": fp,
+                    "width": int(probed.get("width") or cm.get("width") or 0),
+                    "height": int(probed.get("height") or cm.get("height") or 0),
+                    "orientation": str(probed.get("orientation") or cm.get("orientation") or ""),
+                    "kind": "candid" if is_candid else (kind_hint or "traditional"),
+                    "is_candid": is_candid,
+                    "is_group": is_group,
+                })
 
             if psd_path:
                 if not is_path_permitted(psd_path, roots) or not os.path.isfile(psd_path):
@@ -924,23 +958,35 @@ class RemoteActionEngine:
 
             bridge_params = {
                 "photo_paths": safe_paths,
+                "photo_meta": photo_meta,
                 "order": list(range(1, len(safe_paths) + 1)),
                 "priority_order": priority_order,
                 "partial_fill": partial_fill,
                 "allow_fewer_photos": allow_fewer,
                 "leave_remaining_empty": leave_empty,
                 "exact_psd_only": exact_psd_only,
+                "strict_orientation": strict_orientation,
+                "strict_rect_black_mask": strict_rect_black_mask,
+                "candid_big_frame": candid_big_frame,
+                "keep_group_together": keep_group_together,
                 "fill_mode": str(p.get("fill_mode") or "selected_order"),
             }
             if psd_path:
                 bridge_params["psd_path"] = psd_path
 
             res = self.ps_bridge.run_action("place_photos", bridge_params)
-            if res.get("ok") and self.app is not None:
+            # Only mark photos that Photoshop ACTUALLY placed (never hide orientation-skipped photos!)
+            actual_placed = res.get("placed_paths")
+            if isinstance(actual_placed, list):
+                used_to_mark = [str(x) for x in actual_placed if isinstance(x, str)]
+            else:
+                used_to_mark = list(safe_paths) if res.get("ok") else []
+
+            if used_to_mark and self.app is not None:
                 def _mark_used() -> None:
                     used = getattr(self.app, "used_photos", None)
                     if isinstance(used, set):
-                        for fp in safe_paths:
+                        for fp in used_to_mark:
                             used.add(os.path.normcase(os.path.normpath(fp)))
                         if hasattr(self.app, "_autosave_now"):
                             try:
@@ -948,7 +994,14 @@ class RemoteActionEngine:
                             except Exception:
                                 pass
                 self._run_on_tk(_mark_used, wait_s=1.5)
-            return {"status": "ok" if res.get("ok") else "error", "action": act, "placed_count": len(safe_paths), **res}
+            return {
+                "status": "ok" if res.get("ok") else "error",
+                "action": act,
+                "placed_count": len(used_to_mark),
+                "placed_paths": used_to_mark,
+                "skipped_orientation": res.get("skipped_orientation") or [],
+                **{k: v for k, v in res.items() if k not in {"placed_paths", "skipped_orientation"}},
+            }
 
         if act == "open_folder":
             folder = str(p.get("path") or "").strip()
@@ -1066,6 +1119,29 @@ class RemoteActionEngine:
                     continue
         return out
 
+    @staticmethod
+    def _probe_photo_meta(file_path: str) -> dict[str, Any]:
+        """Fast header-only EXIF-aware image dimension/orientation/group probe."""
+        name = os.path.basename(file_path).lower()
+        is_group = bool(re.search(r"(^|[\s_\-\.])(group|grp|family|fam|stage|crowd|team)($|[\s_\-\.0-9])", name))
+        w, h = 0, 0
+        orient = ""
+        try:
+            with Image.open(file_path) as im:
+                w, h = im.size
+                try:
+                    exif = im.getexif()
+                    if exif and exif.get(274, 1) in (5, 6, 7, 8):
+                        w, h = h, w
+                except Exception:
+                    pass
+            if w > 0 and h > 0:
+                ratio = w / float(h)
+                orient = "H" if ratio > 1.06 else ("V" if ratio < 0.94 else "S")
+        except Exception:
+            pass
+        return {"width": int(w), "height": int(h), "orientation": orient, "is_group": is_group}
+
     def browse_photos(self, kind: str = "trad", query: str = "", folder_override: str = "", limit: int = 120) -> dict[str, Any]:
         roots = self.permitted_roots()
         target_dir = ""
@@ -1102,11 +1178,18 @@ class RemoteActionEngine:
                         continue
                 full = os.path.join(dp, fn)
                 nk = os.path.normcase(os.path.normpath(full))
+                meta = self._probe_photo_meta(full)
+                is_candid = (str(kind).lower() == "candid") or ("candid" in full.lower())
                 items.append({
                     "name": fn,
                     "path": full,
-                    "kind": kind,
+                    "kind": "candid" if is_candid else kind,
                     "used": nk in used,
+                    "width": meta["width"],
+                    "height": meta["height"],
+                    "orientation": meta["orientation"],
+                    "is_candid": is_candid,
+                    "is_group": meta["is_group"],
                 })
                 if len(items) >= limit:
                     break

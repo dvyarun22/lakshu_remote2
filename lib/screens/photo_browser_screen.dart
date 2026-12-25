@@ -16,6 +16,7 @@ class PhotoBrowserScreen extends StatefulWidget {
 
 class _PhotoBrowserScreenState extends State<PhotoBrowserScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
+  String _orientFilter = 'all'; // 'all', 'H', 'V', 'group'
 
   @override
   void initState() {
@@ -50,6 +51,15 @@ class _PhotoBrowserScreenState extends State<PhotoBrowserScreen> {
         return false;
       }
       if (ctrl.photoCategory != 'all' && p.category != ctrl.photoCategory) {
+        return false;
+      }
+      if (_orientFilter == 'H' && p.orientCode != 'H') {
+        return false;
+      }
+      if (_orientFilter == 'V' && p.orientCode != 'V') {
+        return false;
+      }
+      if (_orientFilter == 'group' && !p.effectiveGroup) {
         return false;
       }
       if (tokens.isEmpty) return true;
@@ -115,6 +125,14 @@ class _PhotoBrowserScreenState extends State<PhotoBrowserScreen> {
                     _catChip('traditional', 'Traditional'),
                     const SizedBox(width: 6),
                     _catChip('candid', 'Candid'),
+                    const SizedBox(width: 8),
+                    _orientChip('all', 'Any'),
+                    const SizedBox(width: 5),
+                    _orientChip('H', 'H • Horiz'),
+                    const SizedBox(width: 5),
+                    _orientChip('V', 'V • Vert'),
+                    const SizedBox(width: 5),
+                    _orientChip('group', 'Group'),
                     const SizedBox(width: 8),
                     FilterChip(
                       avatar: Icon(
@@ -263,22 +281,64 @@ class _PhotoBrowserScreenState extends State<PhotoBrowserScreen> {
                                     Positioned(
                                       top: 6,
                                       left: 6,
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                        decoration: BoxDecoration(
-                                          color: Colors.black.withOpacity(0.75),
-                                          borderRadius: BorderRadius.circular(6),
-                                        ),
-                                        child: Text(
-                                          photo.category == 'candid' ? 'C' : 'T',
-                                          style: TextStyle(
-                                            fontSize: 10,
-                                            fontWeight: FontWeight.w800,
-                                            color: photo.category == 'candid'
-                                                ? StudioColors.info
-                                                : StudioColors.goldBright,
+                                      child: Wrap(
+                                        spacing: 3,
+                                        runSpacing: 3,
+                                        children: [
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: Colors.black.withOpacity(0.78),
+                                              borderRadius: BorderRadius.circular(5),
+                                            ),
+                                            child: Text(
+                                              photo.effectiveCandid ? 'C' : 'T',
+                                              style: TextStyle(
+                                                fontSize: 9,
+                                                fontWeight: FontWeight.w900,
+                                                color: photo.effectiveCandid
+                                                    ? StudioColors.info
+                                                    : StudioColors.goldBright,
+                                              ),
+                                            ),
                                           ),
-                                        ),
+                                          if (photo.orientCode.isNotEmpty)
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: photo.orientCode == 'V'
+                                                    ? const Color(0xFF7C3AED).withOpacity(0.88)
+                                                    : (photo.orientCode == 'H'
+                                                        ? const Color(0xFF0284C7).withOpacity(0.88)
+                                                        : Colors.black.withOpacity(0.78)),
+                                                borderRadius: BorderRadius.circular(5),
+                                              ),
+                                              child: Text(
+                                                photo.orientCode == 'S' ? 'SQ' : photo.orientCode,
+                                                style: const TextStyle(
+                                                  fontSize: 9,
+                                                  fontWeight: FontWeight.w900,
+                                                  color: Colors.white,
+                                                ),
+                                              ),
+                                            ),
+                                          if (photo.effectiveGroup)
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: const Color(0xFF059669).withOpacity(0.9),
+                                                borderRadius: BorderRadius.circular(5),
+                                              ),
+                                              child: const Text(
+                                                'GRP',
+                                                style: TextStyle(
+                                                  fontSize: 8,
+                                                  fontWeight: FontWeight.w900,
+                                                  color: Colors.white,
+                                                ),
+                                              ),
+                                            ),
+                                        ],
                                       ),
                                     ),
                                     if (isHidden)
@@ -385,8 +445,8 @@ class _PhotoBrowserScreenState extends State<PhotoBrowserScreen> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        '${ctrl.selectedPhotoIds.length} photo(s) in order (1→${ctrl.selectedPhotoIds.length})',
-                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                        '${ctrl.selectedPhotoIds.length} photo(s) • Strict V↔V / H↔H • Black Rect Only',
+                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
                       ),
                       Text(
                         ctrl.selectedPsd != null
@@ -432,6 +492,21 @@ class _PhotoBrowserScreenState extends State<PhotoBrowserScreen> {
         fontSize: 12,
       ),
       onSelected: (_) => widget.ctrl.loadPhotos(category: value),
+    );
+  }
+
+  Widget _orientChip(String value, String label) {
+    final selected = _orientFilter == value;
+    return ChoiceChip(
+      label: Text(label),
+      selected: selected,
+      selectedColor: StudioColors.info,
+      labelStyle: TextStyle(
+        color: selected ? const Color(0xFF07131A) : StudioColors.textPrimary,
+        fontWeight: FontWeight.w700,
+        fontSize: 11,
+      ),
+      onSelected: (_) => setState(() => _orientFilter = value),
     );
   }
 }
