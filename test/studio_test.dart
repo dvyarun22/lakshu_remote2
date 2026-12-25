@@ -1,0 +1,302 @@
+import 'dart:convert';
+import 'dart:typed_data';
+import 'dart:ui';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:lakshu_remote/main.dart';
+import 'package:lakshu_remote/models/studio_models.dart';
+import 'package:lakshu_remote/services/api_client.dart';
+import 'package:lakshu_remote/services/screen_coords.dart';
+import 'package:lakshu_remote/services/storage_service.dart';
+import 'package:lakshu_remote/services/studio_controller.dart';
+import 'package:lakshu_remote/services/voice_service.dart';
+
+class _MemoryStorage extends StorageService {
+  ConnectionConfig _cfg = const ConnectionConfig();
+  UiPreferences _prefs = const UiPreferences();
+
+  @override
+  Future<ConnectionConfig> loadConnectionConfig() async => _cfg;
+
+  @override
+  Future<void> saveConnectionConfig(ConnectionConfig cfg) async {
+    _cfg = cfg;
+  }
+
+  @override
+  Future<UiPreferences> loadUiPreferences() async => _prefs;
+
+  @override
+  Future<void> saveUiPreferences(UiPreferences p) async {
+    _prefs = p;
+  }
+}
+
+void main() {
+  group('ConnectionConfig', () {
+    test('normalizes Tailscale IP with port and prefers Tailscale', () {
+      const cfg = ConnectionConfig(
+        tailscaleIp: '100.64.10.20',
+        lanIp: '192.168.1.50',
+        port: 8765,
+        preferredMode: ConnectionMode.tailscale,
+      );
+      expect(cfg.activeBaseUrl, 'http://100.64.10.20:8765');
+    });
+
+    test('falls back to LAN IP when Tailscale is empty', () {
+      const cfg = ConnectionConfig(
+        lanIp: '192.168.1.50',
+        port: 8765,
+      );
+      expect(cfg.activeBaseUrl, 'http://192.168.1.50:8765');
+    });
+
+    test('preserves explicit port in URL', () {
+      const cfg = ConnectionConfig(
+        tailscaleIp: 'http://100.64.10.20:9000/',
+        port: 8765,
+      );
+      expect(cfg.activeBaseUrl, 'http://100.64.10.20:9000');
+    });
+  });
+
+  group('screen_coords letterbox mapping', () {
+    test('letterboxes 16:9 PC screen inside tall portrait viewport', () {
+      const viewport = Size(400, 800);
+      const img = Size(1920, 1080);
+      final rect = computeContainedImageRect(viewportSize: viewport, imageSize: img);
+      expect(rect.width, closeTo(400, 0.01));
+      expect(rect.height, closeTo(225, 0.01));
+      expect(rect.top, closeTo(287.5, 0.01));
+
+      // Center of viewport hits center of PC screen (0.5, 0.5)
+      final center = mapScenePointToRemote(
+        scenePoint: const Offset(200, 400),
+        viewportSize: viewport,
+        imageSize: img,
+        remoteWidth: 1920,
+        remoteHeight: 1080,
+      );
+      expect(center.insideImage, isTrue);
+      expect(center.nx, closeTo(0.5, 0.001));
+      expect(center.ny, closeTo(0.5, 0.001));
+      expect(center.pixelX, 960);
+      expect(center.pixelY, 540);
+
+      // Black bar tap is flagged as outside image
+      final barTap = mapScenePointToRemote(
+        scenePoint: const Offset(200, 50),
+        viewportSize: viewport,
+        imageSize: img,
+      );
+      expect(barTap.insideImage, isFalse);
+    });
+
+    test('pillarboxes 4:3 image inside wide landscape viewport', () {
+      const viewport = Size(1000, 500);
+      const img = Size(800, 600);
+      final rect = computeContainedImageRect(viewportSize: viewport, imageSize: img);
+      expect(rect.height, closeTo(500, 0.01));
+      expect(rect.width, closeTo(666.67, 0.1));
+      expect(rect.left, closeTo(166.67, 0.1));
+    });
+  });
+
+  group('StudioApiClient', () {
+    test('always sends X-Token header and strips token from query params', () async {
+      late http.Request captured;
+      final client = StudioApiClient(
+        client: MockClient((req) async {
+          captured = req;
+          return http.Response(jsonEncode({'ok': true}), 200);
+        }),
+      );
+      client.updateConfig(const ConnectionConfig(
+        tailscaleIp: '100.88.1.5',
+        port: 8765,
+        token: '4321',
+      ));
+
+      final uri = client.resolveUri('/api/photos', {'folder': 'wedding', 'token': 'leak'});
+      expect(uri.queryParameters.containsKey('token'), isFalse);
+      expect(uri.queryParameters['folder'], 'wedding');
+
+      await client.fetchStatus();
+      expect(captured.headers['X-Token'], '4321');
+      expect(captured.url.queryParameters.containsKey('token'), isFalse);
+    });
+
+    test('falls back to legacy GET /ping when GET /api/status returns 404', () async {
+      final seen = <String>[];
+      final client = StudioApiClient(
+        client: MockClient((req) async {
+          seen.add('${req.method} ${req.url.path}');
+          if (req.url.path == '/api/status') return http.Response('Not found', 404);
+          if (req.url.path == '/ping') return http.Response('ok', 200);
+          return http.Response('Unexpected', 500);
+        }),
+      );
+      client.updateConfig(const ConnectionConfig(lanIp: '192.168.1.10', port: 8765, token: '9999'));
+
+      final snap = await client.fetchStatus();
+      expect(snap.connected, isTrue);
+      expect(snap.legacyOnly, isTrue);
+      expect(seen, ['GET /api/status', 'GET /ping']);
+    });
+
+    test('falls back to legacy POST /cmd for Auto PSD when /action returns 404', () async {
+      String? cmdBody;
+      final client = StudioApiClient(
+        client: MockClient((req) async {
+          if (req.url.path == '/action') return http.Response('missing', 404);
+          if (req.url.path == '/cmd') {
+            cmdBody = req.body;
+            return http.Response(jsonEncode({'ok': true}), 200);
+          }
+          return http.Response('err', 500);
+        }),
+      );
+      client.updateConfig(const ConnectionConfig(lanIp: '192.168.1.10', port: 8765, token: '1111'));
+
+      await client.postAction('auto_psd', allowLegacyFallback: true, legacyCommand: 'auto_psd');
+      expect(jsonDecode(cmdBody!)['command'], 'auto_psd');
+    });
+
+    test('reports 401 authentication failure cleanly without fake success', () async {
+      final client = StudioApiClient(
+        client: MockClient((req) async => http.Response('Unauthorized', 401)),
+      );
+      client.updateConfig(const ConnectionConfig(lanIp: '192.168.1.10', port: 8765, token: 'wrong'));
+
+      expect(
+        () => client.fetchStatus(),
+        throwsA(predicate<ApiException>((e) => e.isAuthError && e.statusCode == 401)),
+      );
+    });
+
+    test('parses Tamil voice reply and confirmation request from POST /voice', () async {
+      final client = StudioApiClient(
+        client: MockClient((req) async {
+          if (req.url.path == '/voice') {
+            return http.Response(
+              jsonEncode({
+                'ok': true,
+                'status': 'needs_confirmation',
+                'reply_tamil': '8வது PSD திறக்கவா?',
+                'action': 'open_psd',
+                'requires_confirmation': true,
+                'confirm_id': 'c123',
+              }),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }
+          return http.Response('ok', 200);
+        }),
+      );
+      client.updateConfig(const ConnectionConfig(tailscaleIp: '100.88.1.5', port: 8765, token: '1234'));
+
+      final res = await client.sendVoice('8வது PSD Photoshop la open pannu');
+      expect(res.ok, isTrue);
+      expect(res.replyTamil, '8வது PSD திறக்கவா?');
+      expect(res.requiresConfirmation, isTrue);
+      expect(res.confirmId, 'c123');
+    });
+
+    test('handles GET /screen binary response with remote dimension headers', () async {
+      final client = StudioApiClient(
+        client: MockClient((req) async {
+          return http.Response.bytes(
+            Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0]),
+            200,
+            headers: {
+              'x-screen-width': '1920',
+              'x-screen-height': '1080',
+            },
+          );
+        }),
+      );
+      client.updateConfig(const ConnectionConfig(tailscaleIp: '100.88.1.5', port: 8765, token: '1234'));
+
+      final frame = await client.fetchScreen(const LiveScreenSettings(quality: 70, width: 1280));
+      expect(frame.bytes.length, 4);
+      expect(frame.remoteWidth, 1920);
+      expect(frame.remoteHeight, 1080);
+    });
+  });
+
+  group('VoiceService legacy matcher', () {
+    test('matches Tamil and Tanglish legacy commands', () {
+      expect(VoiceService.matchLegacyCommand('auto psd podu'), 'auto_psd');
+      expect(VoiceService.matchLegacyCommand('ஆட்டோ'), 'auto_psd');
+      expect(VoiceService.matchLegacyCommand('build all sheets'), 'build_all');
+      expect(VoiceService.matchLegacyCommand('7878 mask la podu'), 'place');
+      expect(VoiceService.matchLegacyCommand('சேவ்'), 'save');
+      expect(VoiceService.matchLegacyCommand('undo pannu'), 'undo');
+      expect(VoiceService.matchLegacyCommand('one click album'), 'one_click');
+      expect(VoiceService.matchLegacyCommand('something unknown'), isNull);
+    });
+  });
+
+  group('Widget smoke test', () {
+    testWidgets('renders Studio Pro home with preserved buttons and switches tabs', (tester) async {
+      final ctrl = StudioController(
+        storage: _MemoryStorage(),
+        api: StudioApiClient(client: MockClient((_) async => http.Response('offline', 503))),
+      );
+
+      await tester.pumpWidget(LakshuApp(controller: ctrl));
+      await tester.pumpAndSettle();
+
+      // Preserved existing buttons must be present on HOME
+      expect(find.text('Auto PSD'), findsOneWidget);
+      expect(find.text('Place in PS'), findsOneWidget);
+      expect(find.text('Build All Sheets'), findsOneWidget);
+      expect(find.text('Save PSD+JPG'), findsOneWidget);
+      expect(find.text('Undo'), findsOneWidget);
+      expect(find.text('One-Click Album'), findsOneWidget);
+
+      // Navigate to Voice tab
+      await tester.tap(find.text('Voice'));
+      await tester.pumpAndSettle();
+      expect(find.text('VOICE CONTROL'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('MANUAL COMMAND INPUT'),
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('MANUAL COMMAND INPUT'), findsOneWidget);
+
+      // Navigate to Studio hub and verify sub-sections
+      await tester.tap(find.text('Studio'));
+      await tester.pumpAndSettle();
+      expect(find.text('ALBUM MANAGER'), findsWidgets);
+
+      await tester.tap(find.text('Photos'));
+      await tester.pumpAndSettle();
+      expect(find.text('PHOTO BROWSER'), findsOneWidget);
+
+      await tester.tap(find.text('PSDs'));
+      await tester.pumpAndSettle();
+      expect(find.text('PSD BROWSER'), findsOneWidget);
+
+      await tester.tap(find.text('PS Ctrl'));
+      await tester.pumpAndSettle();
+      expect(find.text('PHOTOSHOP CONTROL'), findsOneWidget);
+
+      await tester.tap(find.text('Jobs'));
+      await tester.pumpAndSettle();
+      expect(find.text('JOB QUEUE'), findsWidgets);
+
+      // Navigate to Settings tab
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
+      expect(find.text('PC CONNECTION SETTINGS'), findsOneWidget);
+      expect(find.text('Tailscale IP (e.g. 100.x.x.x)'), findsOneWidget);
+    });
+  });
+}
