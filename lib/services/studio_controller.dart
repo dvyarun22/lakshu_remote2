@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../models/studio_models.dart';
 import '../services/api_client.dart';
 import '../services/storage_service.dart';
+import '../services/update_service.dart';
+import '../services/voice_command_router.dart';
 import '../services/voice_service.dart';
 
 enum StudioSection {
@@ -23,13 +27,16 @@ class StudioController extends ChangeNotifier {
     StorageService? storage,
     StudioApiClient? api,
     VoiceService? voice,
+    UpdateService? updater,
   })  : storage = storage ?? StorageService(),
         api = api ?? StudioApiClient(),
-        voice = voice ?? VoiceService();
+        voice = voice ?? VoiceService(),
+        updater = updater ?? UpdateService();
 
   final StorageService storage;
   final StudioApiClient api;
   final VoiceService voice;
+  final UpdateService updater;
 
   ConnectionConfig config = const ConnectionConfig();
   UiPreferences prefs = const UiPreferences();
@@ -45,12 +52,28 @@ class StudioController extends ChangeNotifier {
   final Set<String> _busyKeys = {};
   bool photoshopEditInFlight = false;
 
-  // Voice state
+  // Continuous Toggle Voice state
   bool listening = false;
+  bool _manualStopRequested = false;
+  bool _restartingListen = false;
+  String _committedTranscript = '';
+  String _activeChunk = '';
+  int listenSeconds = 0;
+  Timer? _listenTimer;
+  Timer? _restartTimer;
+
   String heardText = '';
   VoiceResult? lastVoiceResult;
   String voiceError = '';
-  String voiceStatusText = 'Tap the microphone and speak in Tamil, Tanglish, or English.';
+  String voiceStatusText = 'Mic tap பண்ணுங்க — stop பண்ணும் வரை தொடர்ந்து கேட்கும்.';
+
+  // In-app update state
+  UpdateInfo? availableUpdate;
+  bool checkingUpdate = false;
+  bool downloadingUpdate = false;
+  double updateProgress = 0;
+  String updateStatus = '';
+  String updateError = '';
 
   // Projects / Album manager
   List<ProjectInfo> projects = const [];
@@ -82,11 +105,30 @@ class StudioController extends ChangeNotifier {
   bool loadingJobs = false;
   String jobsError = '';
 
-  // Navigation state callback (wired by AppShell)
+  // Navigation state
   StudioSection activeSection = StudioSection.home;
 
   bool isBusy(String key) => _busyKeys.contains(key);
   bool get hasAnyBusyAction => _busyKeys.isNotEmpty;
+
+  VoiceTargetMode get voiceTargetMode {
+    switch (prefs.voiceTargetMode) {
+      case 'generativeFill':
+        return VoiceTargetMode.generativeFill;
+      case 'typeText':
+        return VoiceTargetMode.typeText;
+      case 'studioServer':
+        return VoiceTargetMode.studioServer;
+      default:
+        return VoiceTargetMode.auto;
+    }
+  }
+
+  String get formattedListenDuration {
+    final m = (listenSeconds ~/ 60).toString().padLeft(2, '0');
+    final s = (listenSeconds % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
 
   Future<void> init() async {
     config = await storage.loadConnectionConfig();
@@ -98,6 +140,8 @@ class StudioController extends ChangeNotifier {
     if (config.isConfigured) {
       await refreshStatus(silent: true);
     }
+    // Check GitHub Releases quietly in the background for new APK builds.
+    unawaited(checkForUpdates(silent: true));
   }
 
   void selectSection(StudioSection section) {
@@ -124,6 +168,58 @@ class StudioController extends ChangeNotifier {
     prefs = newPrefs;
     await storage.saveUiPreferences(prefs);
     notifyListeners();
+  }
+
+  Future<void> checkForUpdates({bool silent = false}) async {
+    if (checkingUpdate || downloadingUpdate) return;
+    checkingUpdate = true;
+    updateError = '';
+    if (!silent) updateStatus = 'Checking GitHub Releases...';
+    notifyListeners();
+    try {
+      final info = await updater.checkForUpdate();
+      availableUpdate = info;
+      if (info != null && info.hasUpdate) {
+        updateStatus = 'Update available: v${info.versionName} (build ${info.buildNumber})';
+      } else if (!silent) {
+        updateStatus = 'App is up to date (v$kAppVersion).';
+      }
+    } catch (e) {
+      if (!silent) {
+        updateError = e.toString();
+        updateStatus = 'Could not check updates.';
+      }
+    } finally {
+      checkingUpdate = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> installAvailableUpdate() async {
+    final info = availableUpdate;
+    if (info == null || !info.hasUpdate || downloadingUpdate) return;
+    downloadingUpdate = true;
+    updateProgress = 0;
+    updateError = '';
+    updateStatus = 'Preparing update download...';
+    notifyListeners();
+    try {
+      await updater.downloadAndInstall(
+        info,
+        onProgress: (prog, label) {
+          updateProgress = prog;
+          updateStatus = label;
+          notifyListeners();
+        },
+      );
+      updateStatus = 'Installer opened. Tap "Update" to finish.';
+    } catch (e) {
+      updateError = e.toString();
+      updateStatus = 'Update failed.';
+    } finally {
+      downloadingUpdate = false;
+      notifyListeners();
+    }
   }
 
   Future<bool> refreshStatus({bool silent = false}) async {
@@ -233,8 +329,60 @@ class StudioController extends ChangeNotifier {
     );
   }
 
-  /// Sends recognized/manual text to `POST /voice` and speaks `reply_tamil`.
-  Future<VoiceResult?> sendVoiceText(String text) async {
+  /// Types Unicode text into whichever box is focused on the PC (e.g. Photoshop Generative Fill).
+  Future<bool> typeTextOnPc(String text, {bool pressEnterAfter = false}) async {
+    final clean = text.trim();
+    if (clean.isEmpty) return false;
+    try {
+      await api.sendTouch({
+        'type': 'text',
+        'text': clean,
+        'press_enter': pressEnterAfter,
+      });
+      if (pressEnterAfter) {
+        await Future.delayed(const Duration(milliseconds: 220));
+        await api.sendTouch({
+          'type': 'hotkey',
+          'keys': const ['enter'],
+        });
+      }
+      final msg = pressEnterAfter
+          ? 'PC-ல "$clean" டைப் பண்ணி Generate (Enter) அனுப்பியாச்சு!'
+          : 'PC-ல டைப் பண்ணியாச்சு: "$clean"';
+      lastVoiceResult = VoiceResult(
+        ok: true,
+        status: pressEnterAfter ? 'generative_fill' : 'typed',
+        replyTamil: msg,
+        action: pressEnterAfter ? 'generative_fill' : 'type_text',
+      );
+      voiceStatusText = msg;
+      setBanner(msg, success: true);
+      if (prefs.ttsEnabled) await voice.speakTamil(msg);
+      return true;
+    } catch (e) {
+      final errMsg =
+          'PC server இன்னும் "type text" support பண்ணல ($e). docs/pc_voice_all_control.py handler-ஐ PC server-ல add பண்ணுங்க.';
+      voiceError = errMsg;
+      lastVoiceResult = VoiceResult(
+        ok: false,
+        status: 'pc_upgrade_needed',
+        replyTamil: errMsg,
+        action: pressEnterAfter ? 'generative_fill' : 'type_text',
+      );
+      setBanner(errMsg, error: true);
+      return false;
+    } finally {
+      notifyListeners();
+    }
+  }
+
+  /// Routes voice command through smart all-PC router first (hotkeys, Save As,
+  /// Save a Copy, Generative Fill, Unicode typing), then falls back to `POST /voice`.
+  Future<VoiceResult?> sendVoiceText(
+    String text, {
+    VoiceTargetMode? overrideMode,
+    bool forceStudioServer = false,
+  }) async {
     final clean = text.trim();
     if (clean.isEmpty) return null;
     if (_busyKeys.contains('voice')) return null;
@@ -242,13 +390,59 @@ class StudioController extends ChangeNotifier {
     _busyKeys.add('voice');
     heardText = clean;
     voiceError = '';
-    voiceStatusText = 'Sending command to PC...';
+    final activeMode = forceStudioServer ? VoiceTargetMode.studioServer : (overrideMode ?? voiceTargetMode);
+    final intent = VoiceCommandRouter.route(clean, mode: activeMode);
+    voiceStatusText = 'Executing: ${intent.label}...';
     notifyListeners();
 
     try {
+      // Destructive hotkey confirmation (e.g. Alt+F4)
+      if (intent.requiresConfirmation && intent.kind == VoiceIntentKind.hotkey) {
+        final result = VoiceResult(
+          ok: true,
+          status: 'needs_local_confirm',
+          replyTamil: intent.replyTamil,
+          action: 'hotkey:${intent.keys.join("+")}',
+        );
+        lastVoiceResult = result;
+        voiceStatusText = intent.replyTamil;
+        if (prefs.ttsEnabled) await voice.speakTamil(intent.replyTamil);
+        return result;
+      }
+
+      if (intent.kind == VoiceIntentKind.hotkey) {
+        await api.sendTouch({'type': 'hotkey', 'keys': intent.keys});
+        final result = VoiceResult(
+          ok: true,
+          status: 'hotkey:${intent.keys.join("+")}',
+          replyTamil: intent.replyTamil,
+          action: intent.label,
+        );
+        lastVoiceResult = result;
+        voiceStatusText = 'Done: ${intent.label}';
+        setBanner(intent.replyTamil, success: true);
+        if (prefs.ttsEnabled && intent.replyTamil.isNotEmpty) {
+          await voice.speakTamil(intent.replyTamil);
+        }
+        return result;
+      }
+
+      if (intent.kind == VoiceIntentKind.typeText || intent.kind == VoiceIntentKind.generativeFill) {
+        _busyKeys.remove('voice');
+        final ok = await typeTextOnPc(intent.text, pressEnterAfter: intent.pressEnterAfter);
+        return lastVoiceResult ??
+            VoiceResult(
+              ok: ok,
+              status: ok ? 'ok' : 'failed',
+              replyTamil: ok ? intent.replyTamil : voiceError,
+              action: intent.label,
+            );
+      }
+
+      // Studio / custom voice command -> PC server POST /voice
       final result = await api.sendVoice(clean, locale: prefs.voiceLocale);
       lastVoiceResult = result;
-      voiceStatusText = result.ok ? 'Command status: ${result.status}' : 'Command failed: ${result.status}';
+      voiceStatusText = result.ok ? 'Command status: ${result.status}' : 'PC server புரிஞ்சுக்கல — மறுபடியும் try பண்ணுங்க / Type mode use பண்ணுங்க.';
       setBanner(
         result.replyTamil.isNotEmpty ? result.replyTamil : voiceStatusText,
         success: result.ok,
@@ -263,7 +457,6 @@ class StudioController extends ChangeNotifier {
       return result;
     } on ApiException catch (e) {
       if (e.isEndpointMissing) {
-        // Check legacy keyword matcher honestly; tell user clearly if unmatched or legacy
         final legacyCmd = VoiceService.matchLegacyCommand(clean);
         if (legacyCmd != null) {
           try {
@@ -271,15 +464,13 @@ class StudioController extends ChangeNotifier {
             final fallbackResult = VoiceResult(
               ok: true,
               status: 'legacy_cmd:$legacyCmd',
-              replyTamil: 'Legacy command $legacyCmd அனுப்பப்பட்டது. முழு Tamil voice control-க்கு PC server-ஐ upgrade செய்யவும்.',
+              replyTamil: 'Legacy command $legacyCmd அனுப்பப்பட்டது.',
               action: legacyCmd,
               usedLegacyFallback: true,
             );
             lastVoiceResult = fallbackResult;
             voiceStatusText = 'Executed via legacy /cmd ($legacyCmd)';
-            if (prefs.ttsEnabled) {
-              await voice.speakTamil(fallbackResult.replyTamil);
-            }
+            if (prefs.ttsEnabled) await voice.speakTamil(fallbackResult.replyTamil);
             return fallbackResult;
           } catch (legacyErr) {
             voiceError = legacyErr.toString();
@@ -329,28 +520,85 @@ class StudioController extends ChangeNotifier {
     }
   }
 
-  Future<void> toggleListening() async {
+  void clearVoiceTranscript() {
+    _committedTranscript = '';
+    _activeChunk = '';
+    heardText = '';
+    voiceError = '';
+    notifyListeners();
+  }
+
+  String _composeTranscript() {
+    final a = _committedTranscript.trim();
+    final b = _activeChunk.trim();
+    if (a.isEmpty) return b;
+    if (b.isEmpty) return a;
+    return '$a $b';
+  }
+
+  void _commitActiveChunk() {
+    final combined = _composeTranscript();
+    _committedTranscript = combined;
+    _activeChunk = '';
+    heardText = combined;
+  }
+
+  /// Toggles mic ON/OFF. In Manual Stop mode (default), mic stays continuously ON
+  /// across Android silence pauses and ONLY stops & sends when tapped again!
+  Future<void> toggleListening({
+    bool autoSendOnStop = true,
+    VoiceTargetMode? overrideMode,
+    void Function(String transcript)? onStoppedWithText,
+  }) async {
     if (listening) {
-      await voice.stopListening();
-      listening = false;
-      notifyListeners();
+      await stopListening(
+        send: autoSendOnStop,
+        overrideMode: overrideMode,
+        onStoppedWithText: onStoppedWithText,
+      );
       return;
     }
+
     voiceError = '';
+    _manualStopRequested = false;
+    _committedTranscript = '';
+    _activeChunk = '';
+    heardText = '';
+    listenSeconds = 0;
+
     final ready = await voice.ensureSpeechReady(
       onError: (err) {
-        listening = false;
-        voiceError = 'Speech error: $err';
-        voiceStatusText = 'Microphone error. Use manual text input below.';
-        notifyListeners();
-      },
-      onStatus: (s) {
-        if (s == 'done' || s == 'notListening') {
+        final lower = err.toLowerCase();
+        final transient = lower.contains('no_match') ||
+            lower.contains('speech_timeout') ||
+            lower.contains('timeout') ||
+            lower.contains('busy');
+        if (prefs.voiceManualStop && !_manualStopRequested && listening && transient) {
+          _commitActiveChunk();
+          _scheduleRestartListen();
+          return;
+        }
+        if (!transient) {
           listening = false;
+          _listenTimer?.cancel();
+          _restartTimer?.cancel();
+          voiceError = 'Speech error: $err';
+          voiceStatusText = 'Microphone error. Use manual text input below.';
           notifyListeners();
         }
       },
+      onStatus: (s) {
+        if ((s == 'done' || s == 'notListening') && listening && !_manualStopRequested) {
+          if (prefs.voiceManualStop) {
+            _commitActiveChunk();
+            _scheduleRestartListen();
+          } else {
+            _finishAutoListen(overrideMode: overrideMode, onStoppedWithText: onStoppedWithText);
+          }
+        }
+      },
     );
+
     if (!ready) {
       voiceError = 'Microphone permission or speech recognition service unavailable.';
       voiceStatusText = 'Use manual text input below as fallback.';
@@ -359,22 +607,121 @@ class StudioController extends ChangeNotifier {
     }
 
     listening = true;
-    heardText = '';
-    voiceStatusText = 'Listening (${VoiceService.localeLabels[prefs.voiceLocale] ?? prefs.voiceLocale})...';
+    voiceStatusText = prefs.voiceManualStop
+        ? 'Listening ON — பேசிட்டே இருங்க, முடிச்சதும் மறுபடியும் Stop tap பண்ணுங்க!'
+        : 'Listening (${VoiceService.localeLabels[prefs.voiceLocale] ?? prefs.voiceLocale})...';
+    _startListenTimer();
+    notifyListeners();
+    await _startListenChunk();
+  }
+
+  Future<void> _startListenChunk() async {
+    if (!listening || _manualStopRequested) return;
+    _restartingListen = false;
+    try {
+      await voice.listen(
+        localeId: prefs.voiceLocale,
+        continuous: prefs.voiceManualStop,
+        onResult: (words, isFinal) {
+          if (!listening && _manualStopRequested) return;
+          _activeChunk = words;
+          heardText = _composeTranscript();
+          notifyListeners();
+          if (isFinal) {
+            _commitActiveChunk();
+            if (prefs.voiceManualStop && !_manualStopRequested) {
+              _scheduleRestartListen();
+            } else if (!prefs.voiceManualStop && heardText.trim().isNotEmpty) {
+              _finishAutoListen();
+            }
+          }
+        },
+      );
+    } catch (_) {
+      if (prefs.voiceManualStop && !_manualStopRequested && listening) {
+        _scheduleRestartListen(delayMs: 500);
+      }
+    }
+  }
+
+  void _scheduleRestartListen({int delayMs = 260}) {
+    if (_manualStopRequested || !listening || _restartingListen) return;
+    _restartingListen = true;
+    _restartTimer?.cancel();
+    _restartTimer = Timer(Duration(milliseconds: delayMs), () {
+      if (listening && !_manualStopRequested) {
+        _startListenChunk();
+      } else {
+        _restartingListen = false;
+      }
+    });
+  }
+
+  void _startListenTimer() {
+    _listenTimer?.cancel();
+    _listenTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!listening) return;
+      listenSeconds += 1;
+      notifyListeners();
+    });
+  }
+
+  void _finishAutoListen({
+    VoiceTargetMode? overrideMode,
+    void Function(String transcript)? onStoppedWithText,
+  }) {
+    _listenTimer?.cancel();
+    _restartTimer?.cancel();
+    _commitActiveChunk();
+    listening = false;
+    final text = heardText.trim();
+    notifyListeners();
+    if (text.isNotEmpty) {
+      if (onStoppedWithText != null) {
+        onStoppedWithText(text);
+      } else {
+        sendVoiceText(text, overrideMode: overrideMode);
+      }
+    }
+  }
+
+  Future<void> stopListening({
+    bool send = true,
+    VoiceTargetMode? overrideMode,
+    void Function(String transcript)? onStoppedWithText,
+  }) async {
+    _manualStopRequested = true;
+    _restartingListen = false;
+    _listenTimer?.cancel();
+    _restartTimer?.cancel();
+    _commitActiveChunk();
+    listening = false;
+    await voice.stopListening();
+    final fullText = heardText.trim();
+    voiceStatusText = fullText.isEmpty ? 'Mic stopped — எந்த வார்த்தையும் பதிவாகல.' : 'Captured: "$fullText"';
     notifyListeners();
 
-    await voice.listen(
-      localeId: prefs.voiceLocale,
-      onResult: (words, isFinal) {
-        heardText = words;
-        notifyListeners();
-        if (isFinal && words.trim().isNotEmpty) {
-          listening = false;
-          notifyListeners();
-          sendVoiceText(words);
-        }
-      },
-    );
+    if (fullText.isNotEmpty) {
+      if (onStoppedWithText != null) {
+        onStoppedWithText(fullText);
+      } else if (send) {
+        await sendVoiceText(fullText, overrideMode: overrideMode);
+      }
+    }
+  }
+
+  /// Sends current accumulated text while keeping or stopping mic.
+  Future<void> sendCurrentTranscript({bool keepListening = false, VoiceTargetMode? overrideMode}) async {
+    _commitActiveChunk();
+    final text = heardText.trim();
+    if (text.isEmpty) return;
+    if (!keepListening && listening) {
+      await stopListening(send: true, overrideMode: overrideMode);
+      return;
+    }
+    _committedTranscript = '';
+    _activeChunk = '';
+    await sendVoiceText(text, overrideMode: overrideMode);
   }
 
   Future<void> loadProjects() async {
@@ -566,6 +913,9 @@ class StudioController extends ChangeNotifier {
     _busyKeys.add('emergency_stop');
     notifyListeners();
     try {
+      _manualStopRequested = true;
+      _listenTimer?.cancel();
+      _restartTimer?.cancel();
       await voice.stopSpeaking();
       await voice.stopListening();
       listening = false;
@@ -583,7 +933,10 @@ class StudioController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _listenTimer?.cancel();
+    _restartTimer?.cancel();
     api.dispose();
+    updater.dispose();
     voice.stopListening();
     voice.stopSpeaking();
     super.dispose();

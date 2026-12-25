@@ -102,6 +102,8 @@ class UiPreferences {
   const UiPreferences({
     this.voiceLocale = 'ta_IN',
     this.ttsEnabled = true,
+    this.voiceManualStop = true,
+    this.voiceTargetMode = 'auto',
     this.compactCards = false,
     this.lastProjectId = '',
     this.lastPhotoFolder = '',
@@ -111,6 +113,8 @@ class UiPreferences {
 
   final String voiceLocale;
   final bool ttsEnabled;
+  final bool voiceManualStop;
+  final String voiceTargetMode;
   final bool compactCards;
   final String lastProjectId;
   final String lastPhotoFolder;
@@ -120,6 +124,8 @@ class UiPreferences {
   UiPreferences copyWith({
     String? voiceLocale,
     bool? ttsEnabled,
+    bool? voiceManualStop,
+    String? voiceTargetMode,
     bool? compactCards,
     String? lastProjectId,
     String? lastPhotoFolder,
@@ -129,6 +135,8 @@ class UiPreferences {
     return UiPreferences(
       voiceLocale: voiceLocale ?? this.voiceLocale,
       ttsEnabled: ttsEnabled ?? this.ttsEnabled,
+      voiceManualStop: voiceManualStop ?? this.voiceManualStop,
+      voiceTargetMode: voiceTargetMode ?? this.voiceTargetMode,
       compactCards: compactCards ?? this.compactCards,
       lastProjectId: lastProjectId ?? this.lastProjectId,
       lastPhotoFolder: lastPhotoFolder ?? this.lastPhotoFolder,

@@ -29,6 +29,8 @@ class StorageService {
 
   static const _kVoiceLocale = 'pref_voice_locale';
   static const _kTtsEnabled = 'pref_tts_enabled';
+  static const _kVoiceManualStop = 'pref_voice_manual_stop';
+  static const _kVoiceTargetMode = 'pref_voice_target_mode';
   static const _kCompactCards = 'pref_compact_cards';
   static const _kLastProjectId = 'pref_last_project_id';
   static const _kLastPhotoFolder = 'pref_last_photo_folder';
@@ -126,6 +128,8 @@ class StorageService {
     return UiPreferences(
       voiceLocale: prefs.getString(_kVoiceLocale) ?? 'ta_IN',
       ttsEnabled: prefs.getBool(_kTtsEnabled) ?? true,
+      voiceManualStop: prefs.getBool(_kVoiceManualStop) ?? true,
+      voiceTargetMode: prefs.getString(_kVoiceTargetMode) ?? 'auto',
       compactCards: prefs.getBool(_kCompactCards) ?? false,
       lastProjectId: prefs.getString(_kLastProjectId) ?? '',
       lastPhotoFolder: prefs.getString(_kLastPhotoFolder) ?? '',
@@ -142,6 +146,8 @@ class StorageService {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kVoiceLocale, p.voiceLocale);
     await prefs.setBool(_kTtsEnabled, p.ttsEnabled);
+    await prefs.setBool(_kVoiceManualStop, p.voiceManualStop);
+    await prefs.setString(_kVoiceTargetMode, p.voiceTargetMode);
     await prefs.setBool(_kCompactCards, p.compactCards);
     await prefs.setString(_kLastProjectId, p.lastProjectId);
     await prefs.setString(_kLastPhotoFolder, p.lastPhotoFolder);

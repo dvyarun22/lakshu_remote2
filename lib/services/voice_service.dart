@@ -70,13 +70,17 @@ class VoiceService {
   Future<void> listen({
     required String localeId,
     required void Function(String words, bool isFinal) onResult,
+    bool continuous = true,
   }) async {
     final resolved = resolveLocaleId(localeId);
     await _speech.listen(
       localeId: resolved,
+      listenFor: continuous ? const Duration(minutes: 5) : const Duration(seconds: 30),
+      pauseFor: continuous ? const Duration(seconds: 15) : const Duration(seconds: 4),
       listenOptions: stt.SpeechListenOptions(
         partialResults: true,
         cancelOnError: false,
+        listenMode: continuous ? stt.ListenMode.dictation : stt.ListenMode.confirmation,
       ),
       onResult: (res) => onResult(res.recognizedWords, res.finalResult),
     );
@@ -85,6 +89,12 @@ class VoiceService {
   Future<void> stopListening() async {
     try {
       await _speech.stop();
+    } catch (_) {}
+  }
+
+  Future<void> cancelListening() async {
+    try {
+      await _speech.cancel();
     } catch (_) {}
   }
 
