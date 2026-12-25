@@ -9,6 +9,7 @@ enum VoiceIntentKind {
   hotkey,
   typeText,
   generativeFill,
+  studioAction,
   studioVoice,
 }
 
@@ -19,6 +20,8 @@ class VoiceIntent {
     required this.replyTamil,
     this.keys = const [],
     this.text = '',
+    this.actionName = '',
+    this.allowLegacyFallback = false,
     this.pressEnterAfter = false,
     this.requiresConfirmation = false,
   });
@@ -28,6 +31,8 @@ class VoiceIntent {
   final String replyTamil;
   final List<String> keys;
   final String text;
+  final String actionName;
+  final bool allowLegacyFallback;
   final bool pressEnterAfter;
   final bool requiresConfirmation;
 }
@@ -181,6 +186,102 @@ class VoiceCommandRouter {
           replyTamil: 'டைப் பண்ணுறேன்: "$content"',
         );
       }
+    }
+
+    // 2b. Direct Studio Album Build commands (bypasses PC /voice 400 errors!)
+    if (has([
+      'one click album',
+      'one-click album',
+      'one click',
+      'full album',
+      'முழு ஆல்பம்',
+      'ஒன் கிளிக்',
+    ])) {
+      return const VoiceIntent(
+        kind: VoiceIntentKind.studioAction,
+        label: 'One-Click Album',
+        actionName: 'one_click',
+        allowLegacyFallback: true,
+        replyTamil: 'One-Click முழு ஆல்பம் பில்ட் தொடங்குறேன்.',
+      );
+    }
+
+    if (has([
+      'build all',
+      'build album',
+      'album build',
+      'album ready',
+      'build sheet',
+      'build pannu',
+      'ready pannu',
+      'ஆல்பம் பில்ட்',
+      'ஆல்பம் பில்',
+      'ஆல்பம் ரெடி',
+      'பில்ட் ஆல்',
+      'ஷீட் பில்ட்',
+    ])) {
+      return const VoiceIntent(
+        kind: VoiceIntentKind.studioAction,
+        label: 'Build All Sheets',
+        actionName: 'build_all',
+        allowLegacyFallback: true,
+        replyTamil: 'ஆல்பம் ஷீட்ஸ் பில்ட் தொடங்குறேன்.',
+      );
+    }
+
+    if (has([
+      'auto psd',
+      'auto p s d',
+      'auto template',
+      'ஆட்டோ பிஎஸ்டி',
+      'ஆட்டோ பி எஸ் டி',
+      'ஆட்டோ psd',
+    ])) {
+      return const VoiceIntent(
+        kind: VoiceIntentKind.studioAction,
+        label: 'Auto PSD',
+        actionName: 'auto_psd',
+        allowLegacyFallback: true,
+        replyTamil: 'Auto PSD ஓபன் பண்ணுறேன்.',
+      );
+    }
+
+    if (has([
+      'place in ps',
+      'place photos',
+      'place photo',
+      'mask la podu',
+      'mask-la podu',
+      'போட்டோ பிளேஸ்',
+      'மாஸ்க்ல போடு',
+      'பிளேஸ் பண்ணு',
+    ])) {
+      return const VoiceIntent(
+        kind: VoiceIntentKind.studioAction,
+        label: 'Place Photos in PS',
+        actionName: 'place_selected_or_default',
+        allowLegacyFallback: true,
+        replyTamil: 'செலக்ட் பண்ண போட்டோக்களை Photoshop-ல பிளேஸ் பண்ணுறேன்.',
+      );
+    }
+
+    if (has(['save psd+jpg', 'save psd and jpg', 'save sheet', 'psd save', 'சேவ் பிஎஸ்டி', 'எக்ஸ்போர்ட் ஜேபிஜி', 'jpg export'])) {
+      return const VoiceIntent(
+        kind: VoiceIntentKind.studioAction,
+        label: 'Save PSD+JPG',
+        actionName: 'save',
+        allowLegacyFallback: true,
+        replyTamil: 'PSD மற்றும் JPG சேவ் பண்ணுறேன்.',
+      );
+    }
+
+    if (has(['stop automation', 'emergency stop', 'ஆட்டோமேஷன் நிறுத்து', 'நிறுத்து'])) {
+      return const VoiceIntent(
+        kind: VoiceIntentKind.studioAction,
+        label: 'Emergency Stop',
+        actionName: 'emergency_stop',
+        replyTamil: 'ஆட்டோமேஷனை உடனே நிறுத்துறேன்.',
+      );
     }
 
     // 3. Save a Copy (Ctrl+Alt+S in Photoshop)

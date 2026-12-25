@@ -283,6 +283,40 @@ void main() {
 
       final studio = VoiceCommandRouter.route('8வது PSD Photoshop la open pannu');
       expect(studio.kind, VoiceIntentKind.studioVoice);
+
+      // Direct album-build commands bypass PC /voice HTTP 400
+      final buildAlbum = VoiceCommandRouter.route('ஆல்பம் பில்ட் பண்ணு');
+      expect(buildAlbum.kind, VoiceIntentKind.studioAction);
+      expect(buildAlbum.actionName, 'build_all');
+
+      final oneClick = VoiceCommandRouter.route('one click album');
+      expect(oneClick.kind, VoiceIntentKind.studioAction);
+      expect(oneClick.actionName, 'one_click');
+
+      final autoPsd = VoiceCommandRouter.route('auto psd');
+      expect(autoPsd.kind, VoiceIntentKind.studioAction);
+      expect(autoPsd.actionName, 'auto_psd');
+
+      final placeMask = VoiceCommandRouter.route('mask la podu');
+      expect(placeMask.kind, VoiceIntentKind.studioAction);
+      expect(placeMask.actionName, 'place_selected_or_default');
+
+      // Auto-build /api/thumb?path=... when PC omits thumbnail_url
+      final photo = PhotoItem.fromJson({
+        'filename': 'SEL07634.JPG',
+        'full_path': r'E:\Wedding\SEL07634.JPG',
+        'kind': 'trad',
+      });
+      expect(photo.path, r'E:\Wedding\SEL07634.JPG');
+      expect(photo.thumbnailUrl.startsWith('/api/thumb?path='), isTrue);
+
+      final psd = PsdItem.fromJson({
+        'filename': '002.psd',
+        'path': r'E:\PSD\002.psd',
+        'masks': ['m1', 'm2', 'm3', 'm4', 'm5', 'm6'],
+      });
+      expect(psd.frameCount, 6);
+      expect(psd.thumbnailUrl.startsWith('/api/thumb?path='), isTrue);
     });
 
     test('deduplicates cumulative replays, repeated tails, and overlapping words', () {

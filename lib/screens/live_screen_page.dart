@@ -35,6 +35,8 @@ class _LiveScreenPageState extends State<LiveScreenPage> {
   bool _fullscreen = false;
   bool _landscapeLocked = false;
   _TouchMode _touchMode = _TouchMode.tap;
+  bool _ctrlHeld = false;
+  bool _shiftHeld = false;
 
   Uint8List? _frameBytes;
   Size _imageSize = Size.zero;
@@ -401,13 +403,21 @@ class _LiveScreenPageState extends State<LiveScreenPage> {
           final type = doubleTap
               ? 'double_tap'
               : (_touchMode == _TouchMode.rightClick ? 'right_click' : 'tap');
+          final mods = <String>[
+            if (_ctrlHeld) 'ctrl',
+            if (_shiftHeld) 'shift',
+          ];
+          final modLabel = mods.isNotEmpty ? '${mods.map((m) => m.toUpperCase()).join("+")}+' : '';
           _sendTouch(
             {
               'type': type,
               ...pt.toPayload(),
               'button': _touchMode == _TouchMode.rightClick ? 'right' : 'left',
+              if (mods.isNotEmpty) 'modifiers': mods,
+              if (_ctrlHeld) 'ctrl': true,
+              if (_shiftHeld) 'shift': true,
             },
-            '$type (${(pt.nx * 100).round()}%, ${(pt.ny * 100).round()}%)',
+            '$modLabel$type (${(pt.nx * 100).round()}%, ${(pt.ny * 100).round()}%)',
           );
         }
 
@@ -683,23 +693,96 @@ class _LiveScreenPageState extends State<LiveScreenPage> {
             child: ErrorBanner(message: _error, onRetry: _fetchFrame),
           ),
         Expanded(child: _buildViewport()),
+        if (_ctrlHeld || _shiftHeld)
+          Container(
+            width: double.infinity,
+            color: StudioColors.goldSoft,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: Row(
+              children: [
+                const Icon(Icons.check_box, size: 14, color: StudioColors.goldBright),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    '${[if (_ctrlHeld) "CTRL", if (_shiftHeld) "SHIFT"].join("+")} HELD — Tap each mask/layer on PC screen to multi-select',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: StudioColors.goldBright,
+                    ),
+                  ),
+                ),
+                InkWell(
+                  onTap: () => setState(() {
+                    _ctrlHeld = false;
+                    _shiftHeld = false;
+                  }),
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    child: Text(
+                      'Release',
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: StudioColors.danger),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         Container(
           color: StudioColors.surface,
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
           child: Row(
             children: [
               _modeChip(_TouchMode.tap, 'Tap', Icons.touch_app),
-              const SizedBox(width: 6),
+              const SizedBox(width: 5),
               _modeChip(_TouchMode.rightClick, 'Right', Icons.mouse),
-              const SizedBox(width: 6),
+              const SizedBox(width: 5),
               _modeChip(_TouchMode.drag, 'Drag', Icons.open_with),
-              const SizedBox(width: 6),
+              const SizedBox(width: 5),
               _modeChip(_TouchMode.scroll, 'Scroll', Icons.swap_vert),
+              const SizedBox(width: 5),
+              _modifierChip('Ctrl', _ctrlHeld, () => setState(() => _ctrlHeld = !_ctrlHeld)),
+              const SizedBox(width: 5),
+              _modifierChip('Shift', _shiftHeld, () => setState(() => _shiftHeld = !_shiftHeld)),
             ],
           ),
         ),
         _buildShortcutsBar(),
       ],
+    );
+  }
+
+  Widget _modifierChip(String label, bool active, VoidCallback onTap) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
+        decoration: BoxDecoration(
+          color: active ? StudioColors.gold : StudioColors.surfaceElevated,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: active ? StudioColors.goldBright : StudioColors.border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              active ? Icons.check_box : Icons.check_box_outline_blank,
+              size: 13,
+              color: active ? const Color(0xFF141108) : StudioColors.textSecondary,
+            ),
+            const SizedBox(width: 3),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                color: active ? const Color(0xFF141108) : StudioColors.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 

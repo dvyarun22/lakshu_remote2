@@ -310,13 +310,19 @@ class _PhotoBrowserScreenState extends State<PhotoBrowserScreen> {
                     ],
                   ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
+                OutlinedButton.icon(
+                  onPressed: () => ctrl.selectSection(StudioSection.psdBrowser),
+                  icon: const Icon(Icons.style_outlined, size: 17),
+                  label: const Text('Pick PSD'),
+                ),
+                const SizedBox(width: 6),
                 FilledButton.icon(
                   onPressed: ctrl.isBusy('action_place_photos')
                       ? null
                       : () => ctrl.sendSelectedPhotosToPhotoshop(),
-                  icon: const Icon(Icons.layers),
-                  label: const Text('Place in PS'),
+                  icon: const Icon(Icons.layers, size: 17),
+                  label: const Text('Place'),
                 ),
               ],
             ),

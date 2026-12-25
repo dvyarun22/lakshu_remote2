@@ -27,6 +27,7 @@ class _PsdBrowserScreenState extends State<PsdBrowserScreen> {
   }
 
   void _showPreview(PsdItem psd) {
+    final selectedCount = widget.ctrl.selectedPhotoIds.length;
     showDialog(
       context: context,
       builder: (ctx) => Dialog(
@@ -54,29 +55,35 @@ class _PsdBrowserScreenState extends State<PsdBrowserScreen> {
                   Text(psd.filename, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
                   const SizedBox(height: 4),
                   Text(
-                    'Size: ${psd.albumSize.isEmpty ? "—" : psd.albumSize} • Frames: ${psd.frameCount} • Folder: ${psd.folder.isEmpty ? "—" : psd.folder}',
+                    'Size: ${psd.albumSize.isEmpty ? "—" : psd.albumSize}'
+                    '${psd.frameCount > 0 ? " • Frames: ${psd.frameCount}" : ""}'
+                    '${psd.folder.isNotEmpty ? " • Folder: ${psd.folder}" : ""}',
                     style: const TextStyle(color: StudioColors.textSecondary, fontSize: 12),
                   ),
                   const SizedBox(height: 12),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
+                  Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 8,
+                    runSpacing: 6,
                     children: [
                       TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Close')),
-                      const SizedBox(width: 8),
-                      FilledButton.icon(
+                      OutlinedButton.icon(
                         onPressed: () {
                           Navigator.of(ctx).pop();
-                          widget.ctrl.selectPsd(psd);
-                          widget.ctrl.runStudioAction(
-                            action: 'open_psd',
-                            label: 'Open ${psd.filename}',
-                            params: {'psd': psd.path},
-                            isPhotoshopEdit: true,
-                          );
+                          widget.ctrl.openPsd(psd);
                         },
-                        icon: const Icon(Icons.open_in_new),
+                        icon: const Icon(Icons.open_in_new, size: 17),
                         label: const Text('Open PSD'),
                       ),
+                      if (selectedCount > 0)
+                        FilledButton.icon(
+                          onPressed: () {
+                            Navigator.of(ctx).pop();
+                            widget.ctrl.sendSelectedPhotosToPhotoshop(targetPsd: psd);
+                          },
+                          icon: const Icon(Icons.layers, size: 17),
+                          label: Text('Place $selectedCount Photos'),
+                        ),
                     ],
                   ),
                 ],
@@ -92,6 +99,7 @@ class _PsdBrowserScreenState extends State<PsdBrowserScreen> {
   Widget build(BuildContext context) {
     final ctrl = widget.ctrl;
     final selected = ctrl.selectedPsd;
+    final photoCount = ctrl.selectedPhotoIds.length;
 
     return Column(
       children: [
@@ -106,7 +114,7 @@ class _PsdBrowserScreenState extends State<PsdBrowserScreen> {
                   const Expanded(
                     child: SectionHeader(
                       title: 'PSD Browser & Mask Control',
-                      subtitle: 'JSX bridge selects mask frames only — skips background, flowers, text & decor',
+                      subtitle: 'Tap any PSD to select or place your chosen photos (partial fill allowed)',
                     ),
                   ),
                   IconButton.filledTonal(
@@ -139,6 +147,34 @@ class _PsdBrowserScreenState extends State<PsdBrowserScreen> {
                   onChanged: (folder) {
                     if (folder != null) ctrl.loadPsds(folder: folder);
                   },
+                ),
+              ],
+              if (photoCount > 0) ...[
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: StudioColors.goldSoft,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: StudioColors.borderGold),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.photo_library_outlined, size: 17, color: StudioColors.goldBright),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '$photoCount photo(s) ready — Tap "Place $photoCount" on ANY PSD (even 6-frame PSDs!)',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: StudioColors.goldBright,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ],
@@ -177,8 +213,8 @@ class _PsdBrowserScreenState extends State<PsdBrowserScreen> {
                       child: Row(
                         children: [
                           SizedBox(
-                            width: 96,
-                            height: 60,
+                            width: 92,
+                            height: 58,
                             child: ClipRRect(
                               borderRadius: BorderRadius.circular(10),
                               child: RemoteThumb(
@@ -188,7 +224,7 @@ class _PsdBrowserScreenState extends State<PsdBrowserScreen> {
                               ),
                             ),
                           ),
-                          const SizedBox(width: 12),
+                          const SizedBox(width: 10),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -206,7 +242,12 @@ class _PsdBrowserScreenState extends State<PsdBrowserScreen> {
                                   children: [
                                     if (psd.albumSize.isNotEmpty)
                                       StatusPill(label: psd.albumSize, color: StudioColors.gold),
-                                    StatusPill(label: '${psd.frameCount} masks', color: StudioColors.info),
+                                    if (psd.frameCount > 0)
+                                      StatusPill(label: '${psd.frameCount} masks', color: StudioColors.info)
+                                    else
+                                      const StatusPill(label: 'PSD', color: StudioColors.info),
+                                    if (isSelected)
+                                      const StatusPill(label: 'Selected', color: StudioColors.success),
                                   ],
                                 ),
                                 if (psd.folder.isNotEmpty) ...[
@@ -221,6 +262,19 @@ class _PsdBrowserScreenState extends State<PsdBrowserScreen> {
                               ],
                             ),
                           ),
+                          if (photoCount > 0) ...[
+                            FilledButton(
+                              style: FilledButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                minimumSize: Size.zero,
+                              ),
+                              onPressed: ctrl.isBusy('action_place_photos')
+                                  ? null
+                                  : () => ctrl.sendSelectedPhotosToPhotoshop(targetPsd: psd),
+                              child: Text('Place $photoCount', style: const TextStyle(fontSize: 11.5)),
+                            ),
+                            const SizedBox(width: 2),
+                          ],
                           IconButton(
                             tooltip: 'Preview PSD',
                             onPressed: () => _showPreview(psd),
@@ -246,12 +300,7 @@ class _PsdBrowserScreenState extends State<PsdBrowserScreen> {
                 FilledButton.icon(
                   onPressed: selected == null || ctrl.isBusy('action_open_psd')
                       ? null
-                      : () => ctrl.runStudioAction(
-                            action: 'open_psd',
-                            label: 'Open PSD',
-                            params: {'psd': selected.path},
-                            isPhotoshopEdit: true,
-                          ),
+                      : () => ctrl.openPsd(selected),
                   icon: const Icon(Icons.folder_open, size: 18),
                   label: const Text('Open PSD'),
                 ),
@@ -269,7 +318,11 @@ class _PsdBrowserScreenState extends State<PsdBrowserScreen> {
                             action: 'select_masks',
                             label: 'Select Masks',
                             params: {
-                              if (selected != null) 'psd': selected.path,
+                              if (selected != null) ...{
+                                'psd': selected.path,
+                                'psd_path': selected.path,
+                                'path': selected.path,
+                              },
                               'exclude_non_frame_layers': true,
                             },
                             isPhotoshopEdit: true,
@@ -289,10 +342,10 @@ class _PsdBrowserScreenState extends State<PsdBrowserScreen> {
                 const SizedBox(width: 8),
                 OutlinedButton.icon(
                   onPressed: () => ctrl.selectedPhotoIds.isNotEmpty
-                      ? ctrl.sendSelectedPhotosToPhotoshop()
+                      ? ctrl.sendSelectedPhotosToPhotoshop(targetPsd: selected)
                       : ctrl.runLegacyCommand('place', 'Place Photos'),
                   icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
-                  label: const Text('Place Photos'),
+                  label: Text(photoCount > 0 ? 'Place $photoCount' : 'Place Photos'),
                 ),
                 const SizedBox(width: 8),
                 OutlinedButton.icon(

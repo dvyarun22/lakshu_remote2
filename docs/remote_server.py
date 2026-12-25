@@ -564,7 +564,48 @@ def _build_handler(
                             logger.info("touch_hotkey", f"keys={ext_res.get('keys')}")
                             return self._send_json(200, ext_res)
 
-                    res = engine.touch.execute(data)
+                    # Modifier-held tap (Ctrl+Click / Shift+Click) for Photoshop multi-select
+                    mods: list[str] = []
+                    raw_mods = data.get("modifiers")
+                    if isinstance(raw_mods, list):
+                        for m in raw_mods:
+                            ms = str(m).lower().strip()
+                            if ms in ("ctrl", "shift", "alt") and ms not in mods:
+                                mods.append(ms)
+                    for flag in ("ctrl", "shift", "alt"):
+                        if data.get(flag) and flag not in mods:
+                            mods.append(flag)
+
+                    clean_data = {
+                        k: v for k, v in data.items()
+                        if k not in ("modifiers", "ctrl", "shift", "alt")
+                    }
+
+                    if mods and op_type in ("tap", "click", "double_tap", "right_click"):
+                        try:
+                            import pyautogui  # type: ignore
+                        except ImportError as exc:
+                            raise RuntimeError("pyautogui not installed on PC. Run: pip install pyautogui") from exc
+
+                        held: list[str] = []
+                        try:
+                            for m in mods:
+                                pyautogui.keyDown(m)
+                                held.append(m)
+                            time.sleep(0.03)
+                            res = engine.touch.execute(clean_data)
+                            time.sleep(0.03)
+                        finally:
+                            for m in reversed(held):
+                                try:
+                                    pyautogui.keyUp(m)
+                                except Exception:
+                                    pass
+                        code = 200 if res.get("status") == "ok" else 423
+                        res["modifiers"] = mods
+                        return self._send_json(code, res)
+
+                    res = engine.touch.execute(clean_data)
                     code = 200 if res.get("status") == "ok" else 423
                     return self._send_json(code, res)
                 except ValueError as exc:
@@ -577,7 +618,36 @@ def _build_handler(
                 text = str(data.get("text") or "").strip()
                 if not text:
                     return self._send_json(400, {"status": "error", "error": "Empty voice text."})
-                res = execute_voice_command(text, engine, security)
+                try:
+                    res = execute_voice_command(text, engine, security)
+                except Exception as exc:
+                    logger.error("voice_engine_error", str(exc))
+                    res = {"status": "error", "error": str(exc)}
+
+                # Fallback for core album-build commands if remote_voice didn't match
+                if res.get("status") not in ("ok", "confirm_required"):
+                    low = text.lower()
+                    direct_action = None
+                    if any(k in low for k in ("one click", "full album", "முழு ஆல்பம்", "ஒன் கிளிக்")):
+                        direct_action = "one_click"
+                    elif any(k in low for k in ("build all", "build album", "album build", "album ready", "ஆல்பம் பில்", "ஆல்பம் ரெடி")):
+                        direct_action = "build_all"
+                    elif any(k in low for k in ("auto psd", "ஆட்டோ")):
+                        direct_action = "auto_psd"
+                    elif any(k in low for k in ("save psd", "jpg export", "சேவ் பிஎஸ்டி")):
+                        direct_action = "save"
+                    if direct_action:
+                        exec_res = engine.execute_action(direct_action, {})
+                        res = {
+                            **exec_res,
+                            "action_id": direct_action,
+                            "reply_tamil": (
+                                f"{direct_action} தொடங்கியாச்சு."
+                                if exec_res.get("status") == "ok"
+                                else f"{direct_action} தோல்வி."
+                            ),
+                        }
+
                 logger.info("voice_command", f"action={res.get('action_id')} status={res.get('status')}")
                 return self._send_json(200, res)
 
@@ -612,6 +682,14 @@ def _build_handler(
             if path == "/action":
                 action_name = str(data.get("action") or "").strip()
                 params = data.get("params") if isinstance(data.get("params"), dict) else {}
+                # Accept flattened or aliased PSD/photo path keys gracefully
+                if not params:
+                    params = {k: v for k, v in data.items() if k != "action"}
+                psd_val = params.get("psd_path") or params.get("psd") or params.get("path") or params.get("file")
+                if psd_val and action_name.lower() in ("open_psd", "select_masks", "place_photos"):
+                    params.setdefault("path", psd_val)
+                    params.setdefault("psd_path", psd_val)
+                    params.setdefault("psd", psd_val)
                 if not action_name:
                     return self._send_json(400, {"status": "error", "error": "action is required."})
                 # Destructive delete ALWAYS requires confirmation even via /action!
