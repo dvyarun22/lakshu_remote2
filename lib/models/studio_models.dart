@@ -164,46 +164,56 @@ class ProjectInfo {
   const ProjectInfo({
     required this.id,
     required this.name,
+    this.path = '',
     this.albumSize = '',
     this.eventType = '',
     this.currentSheet = 0,
     this.totalSheets = 0,
     this.traditionalCount = 0,
     this.candidCount = 0,
+    this.usedCount = 0,
     this.psdTemplate = '',
     this.outputFolder = '',
     this.photoFolder = '',
+    this.candidFolder = '',
     this.psdFolder = '',
     this.isActive = false,
   });
 
   final String id;
   final String name;
+  final String path;
   final String albumSize;
   final String eventType;
   final int currentSheet;
   final int totalSheets;
   final int traditionalCount;
   final int candidCount;
+  final int usedCount;
   final String psdTemplate;
   final String outputFolder;
   final String photoFolder;
+  final String candidFolder;
   final String psdFolder;
   final bool isActive;
 
   factory ProjectInfo.fromJson(Map<String, dynamic> j) {
+    final pth = (j['path'] ?? '').toString();
     return ProjectInfo(
-      id: (j['id'] ?? j['project_id'] ?? j['name'] ?? '').toString(),
+      id: (j['id'] ?? j['project_id'] ?? (pth.isNotEmpty ? pth : j['name']) ?? '').toString(),
       name: (j['name'] ?? j['project_name'] ?? 'Untitled Project').toString(),
+      path: pth,
       albumSize: (j['album_size'] ?? j['size'] ?? '').toString(),
       eventType: (j['event_type'] ?? j['event'] ?? '').toString(),
       currentSheet: _asInt(j['current_sheet'] ?? j['sheet']),
       totalSheets: _asInt(j['total_sheets'] ?? j['sheet_count']),
-      traditionalCount: _asInt(j['traditional_count'] ?? j['traditional_photos']),
+      traditionalCount: _asInt(j['traditional_count'] ?? j['trad_count'] ?? j['traditional_photos']),
       candidCount: _asInt(j['candid_count'] ?? j['candid_photos']),
+      usedCount: _asInt(j['used_count']),
       psdTemplate: (j['psd_template'] ?? j['template'] ?? '').toString(),
       outputFolder: (j['output_folder'] ?? j['output_path'] ?? '').toString(),
-      photoFolder: (j['photo_folder'] ?? '').toString(),
+      photoFolder: (j['photo_folder'] ?? j['trad_folder'] ?? '').toString(),
+      candidFolder: (j['candid_folder'] ?? '').toString(),
       psdFolder: (j['psd_folder'] ?? '').toString(),
       isActive: j['active'] == true || j['is_active'] == true || j['current'] == true,
     );

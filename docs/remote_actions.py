@@ -742,9 +742,171 @@ class RemoteActionEngine:
         )
         self._last_doc_status: dict[str, Any] = {"has_document": False, "document": "", "width_px": 0, "height_px": 0}
         self._emergency_active = False
+        self._known_permitted_dirs: set[str] = set()
 
     def permitted_roots(self) -> list[str]:
         return get_permitted_roots(self.base_dir, app=self.app, cfg=self.cfg)
+
+    @staticmethod
+    def _clean_path_str(raw: Any) -> str:
+        s = str(raw or "").strip().strip('"').strip("'")
+        if not s:
+            return ""
+        # Handle Windows drive paths arriving with forward slashes from mobile/JSON
+        if os.name == "nt":
+            s = s.replace("/", "\\")
+        return s
+
+    @staticmethod
+    def _norm_abs(path: str) -> str:
+        try:
+            return os.path.normcase(os.path.realpath(os.path.abspath(path)))
+        except Exception:
+            return os.path.normcase(os.path.normpath(path))
+
+    def _remember_dir(self, path: str) -> None:
+        cleaned = self._clean_path_str(path)
+        if cleaned and os.path.isdir(cleaned):
+            self._known_permitted_dirs.add(cleaned)
+
+    def effective_permitted_roots(self) -> list[str]:
+        """Combine remote_config roots with active Studio folders, project folders, and browsed dirs."""
+        candidates: list[str] = []
+        try:
+            candidates.extend(self.permitted_roots() or [])
+        except Exception:
+            pass
+
+        for sub in ("templates", "Projects", "output", "PSD", "Photos"):
+            p = str(self.base_dir / sub)
+            if os.path.isdir(p):
+                candidates.append(p)
+
+        if self.app is not None:
+            for attr in (
+                "current_psd_folder",
+                "current_folder",
+                "current_candid_folder",
+                "current_output_folder",
+            ):
+                val = str(getattr(self.app, attr, "") or "").strip()
+                if val:
+                    candidates.append(val)
+
+        # Include folders referenced by saved .tproj projects inside base_dir/Projects
+        pdir = self.base_dir / "Projects"
+        if pdir.is_dir():
+            for fp in pdir.glob("*.tproj"):
+                try:
+                    data = json.loads(fp.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        for key in ("output_folder", "psd_folder", "photo_folder", "trad_folder", "candid_folder"):
+                            v = str(data.get(key) or "").strip()
+                            if v:
+                                candidates.append(v)
+                except Exception:
+                    continue
+
+        candidates.extend(sorted(self._known_permitted_dirs))
+
+        seen: set[str] = set()
+        out: list[str] = []
+        for raw in candidates:
+            c = self._clean_path_str(raw)
+            if not c:
+                continue
+            nk = self._norm_abs(c)
+            if nk not in seen:
+                seen.add(nk)
+                out.append(c)
+        return out
+
+    def _is_within_roots(self, path: str, roots: list[str] | None = None) -> bool:
+        cleaned = self._clean_path_str(path)
+        if not cleaned:
+            return False
+        active_roots = roots if roots is not None else self.effective_permitted_roots()
+        try:
+            if is_path_permitted(cleaned, active_roots):
+                return True
+        except Exception:
+            pass
+        target_norm = self._norm_abs(cleaned)
+        for r in active_roots:
+            rc = self._clean_path_str(r)
+            if not rc:
+                continue
+            root_norm = self._norm_abs(rc)
+            try:
+                if os.path.commonpath([target_norm, root_norm]) == root_norm:
+                    return True
+            except ValueError:
+                # Different Windows drives raise ValueError — continue checking other roots
+                continue
+        return False
+
+    def _resolve_permitted_file(
+        self,
+        raw_path: str,
+        *,
+        search_dirs: list[str] | None = None,
+        exts: set[str] | None = None,
+        roots: list[str] | None = None,
+    ) -> tuple[str, str]:
+        """Resolve an absolute or relative/bare studio filename safely inside permitted roots.
+        Returns (resolved_path, error_message).
+        """
+        cleaned = self._clean_path_str(raw_path)
+        if not cleaned:
+            return ("", "File path is empty.")
+
+        eff_roots = roots if roots is not None else self.effective_permitted_roots()
+        candidate_dirs: list[str] = []
+        for d in (search_dirs or []):
+            dc = self._clean_path_str(d)
+            if dc and os.path.isdir(dc):
+                candidate_dirs.append(dc)
+        for r in eff_roots:
+            if os.path.isdir(r) and r not in candidate_dirs:
+                candidate_dirs.append(r)
+
+        resolved = ""
+        if os.path.isabs(cleaned) or os.path.isfile(cleaned):
+            resolved = os.path.abspath(cleaned)
+        else:
+            # Relative path or bare filename (e.g. "002.psd" or "12x36/002.psd")
+            for base in candidate_dirs:
+                trial = os.path.join(base, cleaned)
+                if os.path.isfile(trial):
+                    resolved = os.path.abspath(trial)
+                    break
+            # Fallback: search by exact basename inside explicit search_dirs only
+            if not resolved and os.sep not in cleaned and "/" not in cleaned:
+                target_low = cleaned.lower()
+                for base in (search_dirs or []):
+                    bc = self._clean_path_str(base)
+                    if not bc or not os.path.isdir(bc):
+                        continue
+                    for dp, dns, fns in os.walk(bc):
+                        dns[:] = [d for d in dns if d.lower() not in {".preview_cache", "__pycache__", ".git"}]
+                        for fn in fns:
+                            if fn.lower() == target_low:
+                                resolved = os.path.abspath(os.path.join(dp, fn))
+                                break
+                        if resolved:
+                            break
+                    if resolved:
+                        break
+
+        if not resolved:
+            return ("", f"File not found on PC: {cleaned}")
+        if exts and os.path.splitext(resolved)[1].lower() not in exts:
+            return ("", f"Unsupported file type: {os.path.basename(resolved)}")
+        if not os.path.isfile(resolved):
+            return ("", f"File missing on PC: {resolved}")
+        if not self._is_within_roots(resolved, eff_roots):
+            return ("", f"Path is outside permitted studio folders: {resolved} (add its parent folder in PC remote_config or open it in Studio).")
+        return (resolved, "")
 
     def _run_on_tk(self, fn: Callable[[], Any], wait_s: float = 5.0) -> tuple[bool, Any, str]:
         """Thread-safely execute fn on the Tkinter main thread via app._post(fn)."""
@@ -842,16 +1004,22 @@ class RemoteActionEngine:
 
         if act == "open_project":
             tproj = str(p.get("path") or "").strip()
-            if not is_path_permitted(tproj, self.permitted_roots()) or not os.path.isfile(tproj):
-                return {"status": "error", "action": act, "error": "Project path not permitted or missing."}
-            ok, _r, err = self._run_on_tk(lambda: self.app._load_project_data(tproj))
-            return {"status": "ok" if ok else "error", "action": act, "message": f"Opened {os.path.basename(tproj)}" if ok else "", "error": "" if ok else err}
+            resolved_proj, perr = self._resolve_permitted_file(
+                tproj,
+                search_dirs=[str(self.base_dir / "Projects")],
+                exts={".tproj"},
+            )
+            if not resolved_proj:
+                return {"status": "error", "action": act, "error": perr or "Project path not permitted or missing."}
+            ok, _r, err = self._run_on_tk(lambda: self.app._load_project_data(resolved_proj))
+            return {"status": "ok" if ok else "error", "action": act, "message": f"Opened {os.path.basename(resolved_proj)}" if ok else "", "error": "" if ok else err}
 
         if act == "set_photo_folder":
-            folder = str(p.get("path") or "").strip()
+            folder = self._clean_path_str(p.get("path") or "")
             kind = str(p.get("kind") or "trad").lower()
-            if not is_path_permitted(folder, self.permitted_roots()) or not os.path.isdir(folder):
-                return {"status": "error", "action": act, "error": "Folder not permitted or does not exist."}
+            if not self._is_within_roots(folder) or not os.path.isdir(folder):
+                return {"status": "error", "action": act, "error": f"Folder not permitted or does not exist: {folder}"}
+            self._remember_dir(folder)
             def _set_dir() -> int:
                 if kind == "candid":
                     self.app.current_candid_folder = folder
@@ -884,7 +1052,8 @@ class RemoteActionEngine:
 
         if act == "select_masks":
             cnt = max(1, min(30, int(p.get("count", 1) or 1)))
-            res = self.ps_bridge.run_action("select_masks", {"count": cnt})
+            strict_mask = bool(p.get("strict_rect_black_mask", True))
+            res = self.ps_bridge.run_action("select_masks", {"count": cnt, "strict_rect_black_mask": strict_mask})
             return {"status": "ok" if res.get("ok") else "error", "action": act, **res}
 
         if act == "subject_cutout":
@@ -892,9 +1061,15 @@ class RemoteActionEngine:
             return {"status": "ok" if res.get("ok") else "error", "action": act, **res}
 
         if act == "open_psd":
-            psd_path = str(p.get("psd_path") or p.get("psd") or p.get("path") or p.get("file") or "").strip()
-            if not is_path_permitted(psd_path, self.permitted_roots()) or not os.path.isfile(psd_path):
-                return {"status": "error", "action": act, "error": "PSD path not permitted or missing."}
+            raw_psd = str(p.get("psd_path") or p.get("psd") or p.get("path") or p.get("file") or "").strip()
+            psd_dirs = [str(self.base_dir / "templates"), str(self.base_dir / "PSD")]
+            if self.app is not None and getattr(self.app, "current_psd_folder", ""):
+                psd_dirs.insert(0, str(getattr(self.app, "current_psd_folder")))
+            psd_path, perr = self._resolve_permitted_file(raw_psd, search_dirs=psd_dirs, exts={".psd", ".psb"})
+            if not psd_path:
+                self.logger.warning("open_psd_rejected", f"raw={raw_psd} err={perr}")
+                return {"status": "error", "action": act, "error": perr or "PSD path not permitted or missing."}
+            self._remember_dir(os.path.dirname(psd_path))
             res = self.ps_bridge.run_action("open_psd", {"psd_path": psd_path})
             return {"status": "ok" if res.get("ok") else "error", "action": act, **res}
 
@@ -902,13 +1077,39 @@ class RemoteActionEngine:
             paths = p.get("photo_paths") or p.get("photos") or p.get("paths") or []
             if not isinstance(paths, list) or not paths:
                 return {"status": "error", "action": act, "error": "photo_paths list required."}
-            roots = self.permitted_roots()
+            roots = self.effective_permitted_roots()
+            photo_dirs: list[str] = []
+            if self.app is not None:
+                for attr in ("current_folder", "current_candid_folder"):
+                    d = str(getattr(self.app, attr, "") or "").strip()
+                    if d and os.path.isdir(d):
+                        photo_dirs.append(d)
             # Strictly preserve exact caller pick order (1st, 2nd, 3rd, 4th...)
-            safe_paths = [str(x) for x in paths if isinstance(x, str) and is_path_permitted(x, roots) and os.path.isfile(x)]
+            safe_paths: list[str] = []
+            rejected_photos: list[str] = []
+            for x in paths:
+                if not isinstance(x, str):
+                    continue
+                rx, rerr = self._resolve_permitted_file(x, search_dirs=photo_dirs, exts=IMAGE_EXTS, roots=roots)
+                if rx:
+                    safe_paths.append(rx)
+                else:
+                    rejected_photos.append(rerr or x)
             if not safe_paths:
-                return {"status": "error", "action": act, "error": "No valid permitted photo files found."}
+                detail = "; ".join(rejected_photos[:2])
+                return {"status": "error", "action": act, "error": f"No valid permitted photo files found. {detail}".strip()}
 
-            psd_path = str(p.get("psd_path") or p.get("psd") or p.get("path") or p.get("file") or "").strip()
+            raw_psd = str(p.get("psd_path") or p.get("psd") or p.get("path") or p.get("file") or "").strip()
+            psd_path = ""
+            if raw_psd:
+                psd_dirs = [str(self.base_dir / "templates"), str(self.base_dir / "PSD")]
+                if self.app is not None and getattr(self.app, "current_psd_folder", ""):
+                    psd_dirs.insert(0, str(getattr(self.app, "current_psd_folder")))
+                psd_path, perr = self._resolve_permitted_file(raw_psd, search_dirs=psd_dirs, exts={".psd", ".psb"}, roots=roots)
+                if not psd_path:
+                    return {"status": "error", "action": act, "error": f"Target PSD error: {perr}"}
+                self._remember_dir(os.path.dirname(psd_path))
+
             exact_psd_only = bool(p.get("exact_psd_only", bool(psd_path)))
             partial_fill = bool(p.get("partial_fill", True))
             allow_fewer = bool(p.get("allow_fewer_photos", True))
@@ -918,6 +1119,9 @@ class RemoteActionEngine:
             strict_rect_black_mask = bool(p.get("strict_rect_black_mask", True))
             candid_big_frame = bool(p.get("candid_big_frame", True))
             keep_group_together = bool(p.get("keep_group_together", True))
+            use_selected_masks = bool(p.get("use_selected_masks", False))
+            allow_orientation_fallback = bool(p.get("allow_orientation_fallback", False))
+            album_mode = str(p.get("album_mode") or "manual").strip()
 
             # Build EXIF-accurate photo_meta so Photoshop matches V->V, H->H, Candid->Big Half-Sheet, Group->Together!
             caller_meta_map: dict[str, dict[str, Any]] = {}
@@ -925,7 +1129,7 @@ class RemoteActionEngine:
             if isinstance(raw_meta, list):
                 for rm in raw_meta:
                     if isinstance(rm, dict) and rm.get("path"):
-                        caller_meta_map[os.path.normcase(os.path.normpath(str(rm["path"])))] = rm
+                        caller_meta_map[os.path.normcase(os.path.normpath(self._clean_path_str(rm["path"])))] = rm
             raw_kinds = p.get("photo_kinds") if isinstance(p.get("photo_kinds"), dict) else {}
             candid_dir = getattr(self.app, "current_candid_folder", "") if self.app is not None else ""
             candid_dir_norm = os.path.normcase(os.path.normpath(candid_dir)) if candid_dir else ""
@@ -937,7 +1141,7 @@ class RemoteActionEngine:
                 probed = self._probe_photo_meta(fp)
                 kind_hint = str(cm.get("kind") or raw_kinds.get(fp) or raw_kinds.get(nk) or "").lower()
                 in_candid_dir = bool(candid_dir_norm and nk.startswith(candid_dir_norm))
-                is_candid = bool(cm.get("is_candid") or kind_hint == "candid" or in_candid_dir or ("candid" in fp.lower()))
+                is_candid = bool(cm.get("is_candid") or kind_hint == "candid" or in_candid_dir or ("candid" in fp.lower()) or album_mode == "candid")
                 is_group = bool(cm.get("is_group") or probed.get("is_group"))
                 photo_meta.append({
                     "path": fp,
@@ -950,8 +1154,6 @@ class RemoteActionEngine:
                 })
 
             if psd_path:
-                if not is_path_permitted(psd_path, roots) or not os.path.isfile(psd_path):
-                    return {"status": "error", "action": act, "error": "Target PSD path not permitted or missing."}
                 open_res = self.ps_bridge.run_action("open_psd", {"psd_path": psd_path})
                 if not open_res.get("ok"):
                     return {"status": "error", "action": act, "error": f"Failed to open target PSD: {open_res.get('error') or 'unknown'}"}
@@ -969,6 +1171,9 @@ class RemoteActionEngine:
                 "strict_rect_black_mask": strict_rect_black_mask,
                 "candid_big_frame": candid_big_frame,
                 "keep_group_together": keep_group_together,
+                "use_selected_masks": use_selected_masks,
+                "allow_orientation_fallback": allow_orientation_fallback,
+                "album_mode": album_mode,
                 "fill_mode": str(p.get("fill_mode") or "selected_order"),
             }
             if psd_path:
@@ -1004,9 +1209,9 @@ class RemoteActionEngine:
             }
 
         if act == "open_folder":
-            folder = str(p.get("path") or "").strip()
-            if not is_path_permitted(folder, self.permitted_roots()) or not os.path.isdir(folder):
-                return {"status": "error", "action": act, "error": "Folder not permitted or missing."}
+            folder = self._clean_path_str(p.get("path") or "")
+            if not self._is_within_roots(folder) or not os.path.isdir(folder):
+                return {"status": "error", "action": act, "error": f"Folder not permitted or missing: {folder}"}
             try:
                 subprocess.Popen(["explorer", os.path.normpath(folder)])
                 return {"status": "ok", "action": act, "path": folder, "message": f"Opened folder: {os.path.basename(folder)}"}
@@ -1106,12 +1311,22 @@ class RemoteActionEngine:
                 try:
                     data = json.loads(fp.read_text(encoding="utf-8"))
                     meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
+                    trad_list = data.get("trad_all_paths") if isinstance(data.get("trad_all_paths"), list) else []
+                    cand_list = data.get("candid_all_paths") if isinstance(data.get("candid_all_paths"), list) else []
                     out.append({
+                        "id": str(fp),
                         "name": meta.get("project_name") or fp.stem,
                         "event_type": meta.get("event_type", "Wedding"),
                         "album_size": meta.get("album_size", "12x36"),
                         "current_sheet": int(data.get("active_sheet_num", 1) or 1),
                         "output_folder": data.get("output_folder", ""),
+                        "photo_folder": data.get("current_folder") or data.get("trad_folder") or "",
+                        "trad_folder": data.get("current_folder") or data.get("trad_folder") or "",
+                        "candid_folder": data.get("current_candid_folder") or data.get("candid_folder") or "",
+                        "psd_folder": data.get("current_psd_folder") or data.get("psd_folder") or "",
+                        "traditional_count": len(trad_list),
+                        "trad_count": len(trad_list),
+                        "candid_count": len(cand_list),
                         "status": meta.get("status", "Designing"),
                         "path": str(fp),
                     })
@@ -1142,67 +1357,148 @@ class RemoteActionEngine:
             pass
         return {"width": int(w), "height": int(h), "orientation": orient, "is_group": is_group}
 
+    def _collect_known_photo_folders(self) -> list[str]:
+        folders: list[str] = []
+        seen: set[str] = set()
+        candidates: list[str] = []
+        if self.app is not None:
+            for attr in ("current_folder", "current_candid_folder"):
+                d = str(getattr(self.app, attr, "") or "").strip()
+                if d:
+                    candidates.append(d)
+        for p in self.list_projects():
+            for k in ("trad_folder", "candid_folder"):
+                d = str(p.get(k) or "").strip()
+                if d:
+                    candidates.append(d)
+        for d in candidates:
+            if os.path.isdir(d):
+                nk = self._norm_abs(d)
+                if nk not in seen:
+                    seen.add(nk)
+                    folders.append(d)
+        return folders
+
+    def _collect_known_psd_folders(self) -> list[str]:
+        folders: list[str] = []
+        seen: set[str] = set()
+        candidates: list[str] = []
+        if self.app is not None:
+            d = str(getattr(self.app, "current_psd_folder", "") or "").strip()
+            if d:
+                candidates.append(d)
+        for sub in ("templates", "PSD"):
+            candidates.append(str(self.base_dir / sub))
+        for p in self.list_projects():
+            d = str(p.get("psd_folder") or "").strip()
+            if d:
+                candidates.append(d)
+        # Also include immediate subfolders of active PSD folder & templates
+        expanded: list[str] = list(candidates)
+        for base in candidates:
+            if os.path.isdir(base):
+                try:
+                    for name in sorted(os.listdir(base), key=natural_sort_key):
+                        sub = os.path.join(base, name)
+                        if os.path.isdir(sub) and name.lower() not in {".preview_cache", "__pycache__", ".git"}:
+                            expanded.append(sub)
+                except OSError:
+                    pass
+        for d in expanded:
+            if os.path.isdir(d):
+                nk = self._norm_abs(d)
+                if nk not in seen:
+                    seen.add(nk)
+                    folders.append(d)
+        return folders
+
     def browse_photos(self, kind: str = "trad", query: str = "", folder_override: str = "", limit: int = 120) -> dict[str, Any]:
-        roots = self.permitted_roots()
-        target_dir = ""
+        roots = self.effective_permitted_roots()
+        norm_kind = str(kind or "all").lower().strip()
+        if norm_kind.startswith("cand"):
+            norm_kind = "candid"
+        elif norm_kind.startswith("trad"):
+            norm_kind = "trad"
+        else:
+            norm_kind = "all"
+
+        target_dirs: list[tuple[str, str]] = []  # (dir_path, default_kind)
         if folder_override:
-            if not is_path_permitted(folder_override, roots):
-                return {"status": "error", "error": "Folder is outside permitted studio directories."}
-            target_dir = folder_override
+            clean_ov = self._clean_path_str(folder_override)
+            if not self._is_within_roots(clean_ov, roots):
+                return {"status": "error", "error": f"Folder is outside permitted studio directories: {clean_ov}"}
+            if os.path.isdir(clean_ov):
+                self._remember_dir(clean_ov)
+                target_dirs.append((clean_ov, "candid" if norm_kind == "candid" else "trad"))
         elif self.app is not None:
-            target_dir = (
-                getattr(self.app, "current_candid_folder", "")
-                if str(kind).lower() == "candid"
-                else getattr(self.app, "current_folder", "")
-            )
-        if not target_dir or not os.path.isdir(target_dir):
-            return {"status": "ok", "folder": target_dir, "items": [], "total": 0}
+            trad_dir = str(getattr(self.app, "current_folder", "") or "").strip()
+            cand_dir = str(getattr(self.app, "current_candid_folder", "") or "").strip()
+            if norm_kind in ("trad", "all") and trad_dir and os.path.isdir(trad_dir):
+                self._remember_dir(trad_dir)
+                target_dirs.append((trad_dir, "trad"))
+            if norm_kind in ("candid", "all") and cand_dir and os.path.isdir(cand_dir):
+                self._remember_dir(cand_dir)
+                if not any(self._norm_abs(d) == self._norm_abs(cand_dir) for d, _ in target_dirs):
+                    target_dirs.append((cand_dir, "candid"))
+
+        folders_list = self._collect_known_photo_folders()
+        primary_folder = target_dirs[0][0] if target_dirs else ""
+        if not target_dirs:
+            return {"status": "ok", "folder": primary_folder, "folders": folders_list, "items": [], "total": 0}
 
         q = str(query or "").strip().lower()
         q_digits = re.sub(r"\D+", "", q)
         items: list[dict[str, Any]] = []
+        seen_files: set[str] = set()
         used = getattr(self.app, "used_photos", set()) if self.app is not None else set()
-        for dp, dns, fns in os.walk(target_dir):
-            dns[:] = sorted(d for d in dns if d.lower() not in {"output", ".preview_cache", "__pycache__", "deleted_duplicates", "finishing", "finished"})
-            for fn in sorted(fns, key=natural_sort_key):
-                ext = os.path.splitext(fn)[1].lower()
-                if ext not in IMAGE_EXTS:
-                    continue
-                if q:
-                    stem = os.path.splitext(fn)[0].lower()
-                    matched = (q in stem)
-                    if not matched and q_digits:
-                        nums = re.findall(r"\d+", stem)
-                        matched = any(n.endswith(q_digits) for n in nums)
-                    if not matched:
+        for tdir, def_kind in target_dirs:
+            for dp, dns, fns in os.walk(tdir):
+                dns[:] = sorted(d for d in dns if d.lower() not in {"output", ".preview_cache", "__pycache__", "deleted_duplicates", "finishing", "finished"})
+                for fn in sorted(fns, key=natural_sort_key):
+                    ext = os.path.splitext(fn)[1].lower()
+                    if ext not in IMAGE_EXTS:
                         continue
-                full = os.path.join(dp, fn)
-                nk = os.path.normcase(os.path.normpath(full))
-                meta = self._probe_photo_meta(full)
-                is_candid = (str(kind).lower() == "candid") or ("candid" in full.lower())
-                items.append({
-                    "name": fn,
-                    "path": full,
-                    "kind": "candid" if is_candid else kind,
-                    "used": nk in used,
-                    "width": meta["width"],
-                    "height": meta["height"],
-                    "orientation": meta["orientation"],
-                    "is_candid": is_candid,
-                    "is_group": meta["is_group"],
-                })
+                    if q:
+                        stem = os.path.splitext(fn)[0].lower()
+                        matched = (q in stem)
+                        if not matched and q_digits:
+                            nums = re.findall(r"\d+", stem)
+                            matched = any(n.endswith(q_digits) for n in nums)
+                        if not matched:
+                            continue
+                    full = os.path.join(dp, fn)
+                    nk = os.path.normcase(os.path.normpath(full))
+                    if nk in seen_files:
+                        continue
+                    seen_files.add(nk)
+                    meta = self._probe_photo_meta(full)
+                    is_candid = (def_kind == "candid") or ("candid" in full.lower())
+                    items.append({
+                        "name": fn,
+                        "path": full,
+                        "folder": tdir,
+                        "kind": "candid" if is_candid else "traditional",
+                        "used": nk in used,
+                        "width": meta["width"],
+                        "height": meta["height"],
+                        "orientation": meta["orientation"],
+                        "is_candid": is_candid,
+                        "is_group": meta["is_group"],
+                    })
+                    if len(items) >= limit:
+                        break
                 if len(items) >= limit:
                     break
             if len(items) >= limit:
                 break
-        return {"status": "ok", "folder": target_dir, "items": items, "total": len(items)}
+        return {"status": "ok", "folder": primary_folder, "folders": folders_list, "items": items, "total": len(items)}
 
     def find_photos_by_ending_numbers(self, numbers: list[str], folders: list[str] | None = None) -> dict[str, Any]:
         """Match ending digits accurately across active Trad/Candid folders. Flags duplicates."""
-        roots = self.permitted_roots()
+        roots = self.effective_permitted_roots()
         search_dirs: list[str] = []
         if folders:
-            search_dirs = [f for f in folders if f and os.path.isdir(f) and is_path_permitted(f, roots)]
+            search_dirs = [f for f in folders if f and os.path.isdir(f) and self._is_within_roots(f, roots)]
         elif self.app is not None:
             for attr in ("current_folder", "current_candid_folder"):
                 d = getattr(self.app, attr, "")
@@ -1245,19 +1541,24 @@ class RemoteActionEngine:
         return {"resolved": resolved, "missing": missing, "ambiguous": ambiguous, "searched_dirs": search_dirs}
 
     def browse_psds(self, query: str = "", folder_override: str = "", limit: int = 120) -> dict[str, Any]:
-        roots = self.permitted_roots()
+        roots = self.effective_permitted_roots()
         target_dir = ""
         if folder_override:
-            if not is_path_permitted(folder_override, roots):
-                return {"status": "error", "error": "PSD folder outside permitted directories."}
-            target_dir = folder_override
+            clean_ov = self._clean_path_str(folder_override)
+            if not self._is_within_roots(clean_ov, roots):
+                return {"status": "error", "error": f"PSD folder outside permitted directories: {clean_ov}"}
+            target_dir = clean_ov
         elif self.app is not None:
             target_dir = getattr(self.app, "current_psd_folder", "") or str(self.base_dir / "templates")
         else:
             target_dir = str(self.base_dir / "templates")
 
+        folders_list = self._collect_known_psd_folders()
         if not target_dir or not os.path.isdir(target_dir):
-            return {"status": "ok", "folder": target_dir, "items": [], "total": 0}
+            return {"status": "ok", "folder": target_dir, "folders": folders_list, "items": [], "total": 0}
+
+        # Remember scanned PSD folder so open_psd / place_photos always permit files inside it
+        self._remember_dir(target_dir)
 
         q = str(query or "").strip().lower()
         items: list[dict[str, Any]] = []
@@ -1274,9 +1575,12 @@ class RemoteActionEngine:
                 if q and q not in fn.lower():
                     continue
                 sz, fr = parse_psd_meta(fn)
+                full_psd = os.path.join(dp, fn)
+                self._remember_dir(dp)
                 items.append({
                     "name": fn,
-                    "path": os.path.join(dp, fn),
+                    "path": full_psd,
+                    "folder": os.path.basename(dp),
                     "size": sz or "",
                     "frames": int(fr or 0),
                 })
@@ -1284,7 +1588,7 @@ class RemoteActionEngine:
                     break
             if len(items) >= limit:
                 break
-        return {"status": "ok", "folder": target_dir, "items": items, "total": len(items)}
+        return {"status": "ok", "folder": target_dir, "folders": folders_list, "items": items, "total": len(items)}
 
     def find_nth_psd(self, index_1based: int, folder_hint: str = "") -> dict[str, Any]:
         """Find the Nth PSD using deterministic natural filename sorting."""
@@ -1315,7 +1619,7 @@ class RemoteActionEngine:
 
         candidates: list[tuple[int, str]] = []
         seen: set[str] = set()
-        for root in self.permitted_roots():
+        for root in self.effective_permitted_roots():
             if not os.path.isdir(root):
                 continue
             for dp, dns, _fns in os.walk(root):
@@ -1387,17 +1691,24 @@ class RemoteActionEngine:
             return {"status": "error", "error": str(exc)}
 
     def get_thumbnail_jpeg(self, file_path: str, max_side: int = 320) -> tuple[bytes, str] | None:
-        if not is_path_permitted(file_path, self.permitted_roots()) or not os.path.isfile(file_path):
+        search_dirs: list[str] = []
+        if self.app is not None:
+            for attr in ("current_psd_folder", "current_folder", "current_candid_folder", "current_output_folder"):
+                d = str(getattr(self.app, attr, "") or "").strip()
+                if d:
+                    search_dirs.append(d)
+        resolved, _err = self._resolve_permitted_file(file_path, search_dirs=search_dirs)
+        if not resolved:
             return None
         try:
-            if file_path.lower().endswith(".psd"):
+            if resolved.lower().endswith(".psd"):
                 from core.template_inspector import extract_psd_thumbnail
-                tpath = extract_psd_thumbnail(file_path, self.base_dir / ".preview_cache")
+                tpath = extract_psd_thumbnail(resolved, self.base_dir / ".preview_cache")
                 src = tpath if tpath and os.path.isfile(tpath) else ""
                 if not src:
                     return None
             else:
-                src = file_path
+                src = resolved
             with Image.open(src) as im:
                 im = ImageOps.exif_transpose(im).convert("RGB")
                 im.thumbnail((max_side, max_side), Image.Resampling.BILINEAR)
@@ -1413,24 +1724,35 @@ class RemoteActionEngine:
         proj_meta = getattr(self.app, "project_meta", {}) if self.app is not None else {}
         cur_sheet = f"{int(getattr(self.app, '_active_sheet_num', 1) or 1):03d}" if self.app is not None else "001"
         active_job = self.job_queue.current_job()
+        trad_dir = getattr(self.app, "current_folder", "") if self.app is not None else ""
+        cand_dir = getattr(self.app, "current_candid_folder", "") if self.app is not None else ""
+        psd_dir = getattr(self.app, "current_psd_folder", "") if self.app is not None else ""
+        out_dir = getattr(self.app, "current_output_folder", "") if self.app is not None else ""
+        trad_count = len(getattr(self.app, "trad_all_paths", []) or []) if self.app is not None else 0
+        cand_count = len(getattr(self.app, "candid_all_paths", []) or []) if self.app is not None else 0
+        used_count = len(getattr(self.app, "used_photos", set()) or set()) if self.app is not None else 0
+        active_doc = str(self._last_doc_status.get("document") or "")
         return {
             "status": "ok",
             "pc_online": True,
             "photoshop_running": ps_running,
             "emergency_stop": self._emergency_active,
+            "active_document": active_doc,
             "connection": conn_info,
             "project": {
                 "name": proj_meta.get("project_name", "") or "(No Project)",
                 "event_type": proj_meta.get("event_type", "Wedding"),
                 "album_size": proj_meta.get("album_size", "12x36"),
                 "current_sheet": cur_sheet,
-                "output_folder": getattr(self.app, "current_output_folder", "") if self.app is not None else "",
-                "trad_folder": getattr(self.app, "current_folder", "") if self.app is not None else "",
-                "candid_folder": getattr(self.app, "current_candid_folder", "") if self.app is not None else "",
-                "psd_folder": getattr(self.app, "current_psd_folder", "") if self.app is not None else "",
-                "trad_count": len(getattr(self.app, "trad_all_paths", []) or []) if self.app is not None else 0,
-                "candid_count": len(getattr(self.app, "candid_all_paths", []) or []) if self.app is not None else 0,
-                "used_count": len(getattr(self.app, "used_photos", set()) or set()) if self.app is not None else 0,
+                "output_folder": out_dir,
+                "photo_folder": trad_dir,
+                "trad_folder": trad_dir,
+                "candid_folder": cand_dir,
+                "psd_folder": psd_dir,
+                "trad_count": trad_count,
+                "traditional_count": trad_count,
+                "candid_count": cand_count,
+                "used_count": used_count,
             },
             "document": self._last_doc_status,
             "current_job": active_job,

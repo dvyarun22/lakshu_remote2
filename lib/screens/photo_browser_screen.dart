@@ -437,41 +437,48 @@ class _PhotoBrowserScreenState extends State<PhotoBrowserScreen> {
               color: StudioColors.surfaceElevated,
               border: Border(top: BorderSide(color: StudioColors.borderGold)),
             ),
-            child: Row(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
+                Text(
+                  '${ctrl.selectedPhotoIds.length} photo(s) • ${ctrl.useSelectedMasks ? 'Manual PS Masks' : 'Auto Rect Masks'}',
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+                ),
+                Text(
+                  ctrl.selectedPsd != null
+                      ? 'Target PSD: ${ctrl.selectedPsd!.filename}'
+                      : 'Tap "Pick PSD" or "AI Album" to choose template',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 11, color: StudioColors.textSecondary),
+                ),
+                const SizedBox(height: 8),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
                     children: [
-                      Text(
-                        '${ctrl.selectedPhotoIds.length} photo(s) • Strict V↔V / H↔H • Black Rect Only',
-                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+                      OutlinedButton.icon(
+                        onPressed: () => ctrl.selectSection(StudioSection.manualAiAlbum),
+                        icon: const Icon(Icons.auto_awesome_mosaic, size: 16),
+                        label: const Text('AI Album'),
                       ),
-                      Text(
-                        ctrl.selectedPsd != null
-                            ? 'Target PSD: ${ctrl.selectedPsd!.filename}'
-                            : 'Tap "Pick PSD" to choose exact template',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 11, color: StudioColors.textSecondary),
+                      const SizedBox(width: 6),
+                      OutlinedButton.icon(
+                        onPressed: () => ctrl.selectSection(StudioSection.psdBrowser),
+                        icon: const Icon(Icons.style_outlined, size: 17),
+                        label: const Text('Pick PSD'),
+                      ),
+                      const SizedBox(width: 6),
+                      FilledButton.icon(
+                        onPressed: ctrl.isBusy('action_place_photos')
+                            ? null
+                            : () => ctrl.sendSelectedPhotosToPhotoshop(),
+                        icon: const Icon(Icons.layers, size: 17),
+                        label: const Text('Place'),
                       ),
                     ],
                   ),
-                ),
-                const SizedBox(width: 8),
-                OutlinedButton.icon(
-                  onPressed: () => ctrl.selectSection(StudioSection.psdBrowser),
-                  icon: const Icon(Icons.style_outlined, size: 17),
-                  label: const Text('Pick PSD'),
-                ),
-                const SizedBox(width: 6),
-                FilledButton.icon(
-                  onPressed: ctrl.isBusy('action_place_photos')
-                      ? null
-                      : () => ctrl.sendSelectedPhotosToPhotoshop(),
-                  icon: const Icon(Icons.layers, size: 17),
-                  label: const Text('Place'),
                 ),
               ],
             ),

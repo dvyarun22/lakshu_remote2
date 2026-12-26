@@ -500,6 +500,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('ALBUM MANAGER'), findsWidgets);
 
+      await tester.tap(find.text('AI Album'));
+      await tester.pumpAndSettle();
+      expect(find.text('MANUAL AI ALBUM'), findsOneWidget);
+      expect(find.text('AI Album 2'), findsOneWidget);
+      expect(find.text('Candid'), findsWidgets);
+      await tester.tap(find.text('AI Album 2'));
+      await tester.pumpAndSettle();
+      expect(find.text('2A • Smart Match'), findsOneWidget);
+      expect(find.text('2B • Manual Masks'), findsOneWidget);
+
       await tester.tap(find.text('Photos'));
       await tester.pumpAndSettle();
       expect(find.text('PHOTO BROWSER'), findsOneWidget);
@@ -521,6 +531,75 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('PC CONNECTION SETTINGS'), findsOneWidget);
       expect(find.text('Tailscale IP (e.g. 100.x.x.x)'), findsOneWidget);
+    });
+  });
+
+  group('PSD masking & Manual AI Album alignment', () {
+    test('parses PC trad_count/trad_folder aliases and Map document status', () async {
+      final client = StudioApiClient(
+        client: MockClient((req) async {
+          return http.Response(
+            jsonEncode({
+              'status': 'ok',
+              'photoshop_running': true,
+              'document': {'has_document': true, 'document': '002.psd'},
+              'project': {
+                'name': 'Tamil Lab',
+                'album_size': '12x36',
+                'current_sheet': '007',
+                'trad_count': 42,
+                'candid_count': 18,
+                'used_count': 5,
+                'trad_folder': r'E:\Photos\Trad',
+                'candid_folder': r'E:\Photos\Candid',
+                'psd_folder': r'E:\PSDs\12x36',
+              },
+            }),
+            200,
+          );
+        }),
+      );
+      client.updateConfig(const ConnectionConfig(tailscaleIp: '100.91.181.8', port: 8765, token: '1234'));
+      final snap = await client.fetchStatus();
+      expect(snap.activeDocument, '002.psd');
+      expect(snap.currentProject!.traditionalCount, 42);
+      expect(snap.currentProject!.candidCount, 18);
+      expect(snap.currentProject!.usedCount, 5);
+      expect(snap.currentProject!.photoFolder, r'E:\Photos\Trad');
+      expect(snap.currentProject!.candidFolder, r'E:\Photos\Candid');
+    });
+
+    test('forwards use_selected_masks, allow_orientation_fallback, and album_mode', () async {
+      Map<String, dynamic>? sent;
+      final ctrl = StudioController(
+        storage: _MemoryStorage(),
+        api: StudioApiClient(
+          client: MockClient((req) async {
+            sent = jsonDecode(req.body) as Map<String, dynamic>;
+            return http.Response(
+              jsonEncode({'status': 'ok', 'detection_mode': 'manual_selected', 'placed_paths': [r'E:\P\1.JPG']}),
+              200,
+            );
+          }),
+        ),
+        updater: UpdateService(client: MockClient((_) async => http.Response('{}', 404))),
+      );
+      ctrl.api.updateConfig(const ConnectionConfig(tailscaleIp: '100.91.181.8', port: 8765, token: '1234'));
+      final p1 = const PhotoItem(id: '1', filename: '1.JPG', path: r'E:\P\1.JPG', category: 'candid');
+      ctrl.photos = [p1];
+      ctrl.togglePhotoSelection('1');
+
+      final ok = await ctrl.sendSelectedPhotosToPhotoshop(
+        useSelectedMasksOverride: true,
+        allowOrientationFallbackOverride: true,
+        albumMode: 'ai_album_2_manual',
+      );
+      expect(ok, isTrue);
+      final params = Map<String, dynamic>.from(sent!['params'] as Map);
+      expect(params['use_selected_masks'], isTrue);
+      expect(params['allow_orientation_fallback'], isTrue);
+      expect(params['album_mode'], 'ai_album_2_manual');
+      expect(ctrl.statusBanner.contains('manual_selected'), isTrue);
     });
   });
 }

@@ -202,14 +202,34 @@ class _PsdBrowserScreenState extends State<PsdBrowserScreen> {
               children: [
                 if (photoCount > 0) ...[
                   FilledButton.icon(
-                    onPressed: selected == null || ctrl.isBusy('action_place_photos')
+                    onPressed: (selected == null && !ctrl.useSelectedMasks) || ctrl.isBusy('action_place_photos')
                         ? null
                         : () => ctrl.sendSelectedPhotosToPhotoshop(targetPsd: selected),
                     icon: const Icon(Icons.layers, size: 18),
-                    label: Text('Place $photoCount Here'),
+                    label: Text(ctrl.useSelectedMasks ? 'Fill $photoCount Masks' : 'Place $photoCount Here'),
                   ),
                   const SizedBox(width: 8),
                 ],
+                FilterChip(
+                  label: const Text('Manual Masks', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                  selected: ctrl.useSelectedMasks,
+                  selectedColor: StudioColors.gold,
+                  labelStyle: TextStyle(
+                    color: ctrl.useSelectedMasks ? const Color(0xFF141108) : StudioColors.textPrimary,
+                  ),
+                  onSelected: (v) => ctrl.setPlacementOptions(selectedMasks: v),
+                ),
+                const SizedBox(width: 6),
+                FilterChip(
+                  label: const Text('Fit Fallback', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                  selected: ctrl.allowOrientationFallback,
+                  selectedColor: StudioColors.info,
+                  labelStyle: TextStyle(
+                    color: ctrl.allowOrientationFallback ? const Color(0xFF07131A) : StudioColors.textPrimary,
+                  ),
+                  onSelected: (v) => ctrl.setPlacementOptions(allowFallback: v),
+                ),
+                const SizedBox(width: 8),
                 FilledButton.tonalIcon(
                   onPressed: selected == null || ctrl.isBusy('action_open_psd')
                       ? null
@@ -245,7 +265,7 @@ class _PsdBrowserScreenState extends State<PsdBrowserScreen> {
                                 'path': selected.path,
                               },
                               'exclude_non_frame_layers': true,
-                              'strict_rect_black_mask': true,
+                              'strict_rect_black_mask': ctrl.strictBlackRect,
                             },
                             isPhotoshopEdit: true,
                           ),

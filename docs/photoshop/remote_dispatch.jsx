@@ -62,6 +62,7 @@
                 '  "selected": ' + Math.round(Number((obj && obj.selected) || 0)) + ',',
                 '  "placed": ' + Math.round(Number((obj && obj.placed) || 0)) + ',',
                 '  "remaining_empty": ' + Math.round(Number((obj && obj.remaining_empty) || 0)) + ',',
+                '  "detection_mode": "' + esc((obj && obj.detection_mode) || "") + '",',
                 '  "placed_paths": ' + jsonStrArr(obj && obj.placed_paths) + ',',
                 '  "skipped_orientation": ' + jsonStrArr(obj && obj.skipped_orientation) + ',',
                 '  "has_document": ' + ((obj && obj.has_document) ? "true" : "false") + ',',
@@ -109,7 +110,7 @@
         var out = { ok: false, error: "Unsupported remote action: " + action };
         if (action === "open_psd") out = remoteOpenPSD(job.psd_path);
         else if (action === "show_layers") out = remoteShowLayersPanel();
-        else if (action === "select_masks") out = remoteSelectMaskFrames(job.count);
+        else if (action === "select_masks") out = remoteSelectMaskFrames(job.count, { strict_rect_black_mask: job.strict_rect_black_mask });
         else if (action === "find_photos") out = remoteFindPhotoByNumber(job.numbers, job.folder);
         else if (action === "place_photos") {
             out = remotePlacePhotosIntoMasks(job.photo_paths, {
@@ -117,6 +118,9 @@
                 strict_rect_black_mask: job.strict_rect_black_mask,
                 candid_big_frame: job.candid_big_frame,
                 keep_group_together: job.keep_group_together,
+                use_selected_masks: job.use_selected_masks,
+                allow_orientation_fallback: job.allow_orientation_fallback,
+                album_mode: job.album_mode,
                 photo_meta: job.photo_meta
             });
         }

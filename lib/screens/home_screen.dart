@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../services/studio_controller.dart';
 import '../theme/studio_theme.dart';
 import '../widgets/common_widgets.dart';
+import 'manual_ai_album_screen.dart';
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key, required this.ctrl});
@@ -238,6 +239,90 @@ class HomeScreen extends StatelessWidget {
             ),
             const SizedBox(height: 16),
           ],
+
+          // Full-screen Mobile Manual AI Album launcher card
+          StudioCard(
+            highlightGold: true,
+            onTap: () => ManualAiAlbumScreen.openFullScreen(context, ctrl),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 42,
+                      height: 42,
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          colors: [StudioColors.goldBright, StudioColors.goldMuted],
+                        ),
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                      child: const Icon(Icons.auto_awesome_mosaic, color: Color(0xFF141108), size: 22),
+                    ),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Mobile Manual AI Album',
+                            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15, color: StudioColors.goldBright),
+                          ),
+                          SizedBox(height: 2),
+                          Text(
+                            'Full-screen workspace • AI Album, AI Album 2 & Candid',
+                            style: TextStyle(color: StudioColors.textSecondary, fontSize: 11.5),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(Icons.open_in_full_rounded, color: StudioColors.goldBright, size: 20),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    ActionChip(
+                      avatar: const Icon(Icons.auto_awesome_mosaic, size: 15, color: Color(0xFF141108)),
+                      label: const Text('AI Album', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: Color(0xFF141108))),
+                      backgroundColor: StudioColors.gold,
+                      onPressed: () => ManualAiAlbumScreen.openFullScreen(
+                        context,
+                        ctrl,
+                        initialMode: ManualAiAlbumMode.aiAlbum,
+                      ),
+                    ),
+                    ActionChip(
+                      avatar: const Icon(Icons.layers_rounded, size: 15, color: StudioColors.goldBright),
+                      label: const Text('AI Album 2 (2A/2B)', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                      backgroundColor: StudioColors.goldSoft,
+                      side: const BorderSide(color: StudioColors.borderGold),
+                      onPressed: () => ManualAiAlbumScreen.openFullScreen(
+                        context,
+                        ctrl,
+                        initialMode: ManualAiAlbumMode.aiAlbum2,
+                      ),
+                    ),
+                    ActionChip(
+                      avatar: const Icon(Icons.camera_alt_rounded, size: 15, color: StudioColors.info),
+                      label: const Text('Candid', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                      backgroundColor: StudioColors.surfaceElevated,
+                      side: BorderSide(color: StudioColors.info.withOpacity(0.5)),
+                      onPressed: () => ManualAiAlbumScreen.openFullScreen(
+                        context,
+                        ctrl,
+                        initialMode: ManualAiAlbumMode.candid,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
 
           // Preserved core workflow buttons (existing Auto PSD, ST/PS, Build All PS intact)
           const SectionHeader(

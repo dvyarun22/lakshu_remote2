@@ -100,12 +100,17 @@ class StudioApiClient {
               ? JobItem.fromJson(Map<String, dynamic>.from(jobsMap!['current'] as Map))
               : null);
 
+      final rawDoc = body['active_document'] ?? body['document'];
+      final activeDoc = rawDoc is Map
+          ? (rawDoc['document'] ?? rawDoc['name'] ?? '').toString()
+          : (rawDoc ?? '').toString();
+
       return ServerStatusSnapshot(
         connected: true,
         pcName: (body['pc_name'] ?? body['hostname'] ?? body['host'] ?? '').toString(),
         serverVersion: (body['version'] ?? body['server_version'] ?? '').toString(),
         photoshopRunning: body['photoshop_running'] == true || body['photoshop'] == true,
-        activeDocument: (body['active_document'] ?? body['document'] ?? '').toString(),
+        activeDocument: activeDoc,
         currentProject: currentProject,
         currentJob: currentJob,
         pendingJobs: _parseJobList(jobsMap?['pending'] ?? body['pending_jobs']),
@@ -222,8 +227,13 @@ class StudioApiClient {
   }) async {
     final q = <String, String>{};
     if (folder.isNotEmpty) q['folder'] = folder;
-    if (category.isNotEmpty && category != 'all') {
-      q['kind'] = category.toLowerCase().startsWith('cand') ? 'candid' : 'trad';
+    if (category.isNotEmpty) {
+      final low = category.toLowerCase();
+      if (low == 'all') {
+        q['kind'] = 'all';
+      } else {
+        q['kind'] = low.startsWith('cand') ? 'candid' : 'trad';
+      }
     }
     if (search.isNotEmpty) q['q'] = search;
     final res = await _request(

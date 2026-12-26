@@ -458,12 +458,17 @@ def _build_handler(
                 return self._send_json(200, {"status": "ok", "designs": engine.list_design_bundles(category=cat, query=query)})
 
             if path == "/api/photos":
-                raw_kind = (qs.get("kind") or qs.get("category") or ["trad"])[0].lower().strip()
-                kind = "candid" if raw_kind.startswith("cand") else "trad"
+                raw_kind = (qs.get("kind") or qs.get("category") or ["all"])[0].lower().strip()
+                if raw_kind.startswith("cand"):
+                    kind = "candid"
+                elif raw_kind.startswith("trad"):
+                    kind = "trad"
+                else:
+                    kind = "all"
                 query = (qs.get("q") or qs.get("search") or [""])[0]
                 folder = (qs.get("folder") or [""])[0]
-                limit = int((qs.get("limit") or ["120"])[0] or 120)
-                return self._send_json(200, engine.browse_photos(kind=kind, query=query, folder_override=folder, limit=min(300, max(1, limit))))
+                limit = int((qs.get("limit") or ["180"])[0] or 180)
+                return self._send_json(200, engine.browse_photos(kind=kind, query=query, folder_override=folder, limit=min(400, max(1, limit))))
 
             if path == "/api/psd":
                 query = (qs.get("q") or qs.get("search") or [""])[0]
