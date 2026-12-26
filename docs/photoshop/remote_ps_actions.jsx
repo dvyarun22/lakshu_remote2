@@ -175,7 +175,37 @@ function rIsExcludedName(name) {
 }
 
 function rIsFrameNamed(name) {
-    return /(^|[\s_\-\.])(frame|photo|slot|mask|placeholder|candid|hero|box|rect|img|pic)($|[\s_\-\.0-9])/i.test(String(name || ""));
+    return /(^|[\s_\-\.])(frame|photo|slot|mask|placeholder|candid|hero|box|rect|img|pic|shape)($|[\s_\-\.0-9])/i.test(String(name || ""));
+}
+
+// Separate group-level exclusion so folders named "Wedding Photos", "Bride Frames",
+// "Couple", or "Gold Frames" are NOT wiped out along with real masks inside them!
+var R_EXCLUDED_GROUP_RE = /(^|[\s_\-\.])(flower|florel|floral|rose|petal|leaf|leaves|garland|vine|bouquet|text|txt|typo|typography|calligraphy|quote|quotes|clipart|clip\s*art|ornament|decor|decoration|decorative|element|elements|sticker|brush|splash|watercolor|texture|overlay|vignette|sparkle|bokeh|flare|glitter|background|bg|wallpaper|watermark|logo|fx|effect|effects|lut|grade|gradient|pattern)($|[\s_\-\.0-9])/i;
+
+function rIsExcludedGroupName(name) {
+    var n = String(name || "").toLowerCase().replace(/^\s+|\s+$/g, "");
+    if (!n) return false;
+    // Never skip a group explicitly labeled for frames/photos/masks/candid
+    if (/(^|[\s_\-\.])(frame|frames|photo|photos|slot|slots|mask|masks|placeholder|placeholders|candid|hero|image|images|img|pic|pics)($|[\s_\-\.0-9])/i.test(n)) {
+        return false;
+    }
+    if (R_EXCLUDED_GROUP_RE.test(n)) return true;
+    var compact = n.replace(/[\s_\-\.]+/g, "");
+    if (
+        compact.indexOf("flower") !== -1 ||
+        compact.indexOf("floral") !== -1 ||
+        compact.indexOf("florel") !== -1 ||
+        compact.indexOf("clipart") !== -1 ||
+        compact.indexOf("ornament") !== -1 ||
+        compact.indexOf("decoration") !== -1 ||
+        compact.indexOf("background") !== -1 ||
+        compact.indexOf("watermark") !== -1 ||
+        compact.indexOf("calligraphy") !== -1 ||
+        compact.indexOf("typography") !== -1
+    ) {
+        return true;
+    }
+    return false;
 }
 
 function rGetBoundsPx(lyr) {
@@ -268,8 +298,8 @@ function rCheckVectorRectMask(doc, lyr, box) {
         }
         var pts = sp.pathPoints;
         var nPts = pts ? pts.length : 0;
-        // 4 points = pure rectangle/square; 8..12 points = rounded/beveled rect. Floral/text = 20..500+!
-        if (nPts < 4 || nPts > 12) {
+        // 4 points = pure rectangle/square; 8..24 points = rounded/beveled rect. Floral/text = 30..500+!
+        if (nPts < 4 || nPts > 24) {
             if (prev !== lyr) doc.activeLayer = prev;
             return { checked: true, isRect: false, reason: "too_many_points_" + nPts };
         }
@@ -290,8 +320,8 @@ function rCheckVectorRectMask(doc, lyr, box) {
         var bbH = Math.max(1, maxY - minY);
         var fillRatio = polyArea / (bbW * bbH);
         if (prev !== lyr) doc.activeLayer = prev;
-        // Pure rect = 1.00, slightly rounded = 0.90..0.99, diamond = 0.50, circle = ~0.785
-        return { checked: true, isRect: fillRatio >= 0.84, fillRatio: fillRatio, points: nPts };
+        // Pure rect = 1.00, slightly rounded = 0.86..0.99, diamond = 0.50, circle = ~0.785
+        return { checked: true, isRect: fillRatio >= 0.80, fillRatio: fillRatio, points: nPts };
     } catch (e) {
         return { checked: false, isRect: false, reason: "err" };
     }
@@ -318,10 +348,10 @@ function rIsRegionSolidOnActiveLayer(doc, l, t, r, b) {
     }
     try {
         var remBounds = doc.selection.bounds;
-        // Non-empty hole found! Only tolerate tiny <= 3px edge feather
+        // Non-empty hole found! Tolerate tiny <= 8px feathered/AA edge
         var hw = remBounds[2].as("px") - remBounds[0].as("px");
         var hh = remBounds[3].as("px") - remBounds[1].as("px");
-        return (hw <= 3 && hh <= 3);
+        return (hw <= 8 && hh <= 8);
     } catch (eEmpty) {
         // SbtF succeeded and selection is now empty -> 100% SOLID OPAQUE!
         return true;
@@ -346,8 +376,8 @@ function rIsSolidRectangularPixelLayer(doc, lyr, box, docW, docH) {
         var vh = vb - vt;
         if (vw < 40 || vh < 40) return false;
 
-        // Inset slightly (7% of shorter side, clamped 6..40px) to allow tiny rounded corners/AA
-        // while STRICTLY catching circles/ovals (empty at ~15% from corner), florals, text, clipart!
+        // Inset slightly (7.5% of shorter side, clamped 6..40px) to allow rounded corners/AA
+        // while catching circles/ovals, florals, text, clipart!
         var inset = Math.max(6, Math.min(40, Math.min(vw, vh) * 0.075));
         var il = vl + inset;
         var it = vt + inset;
@@ -360,9 +390,8 @@ function rIsSolidRectangularPixelLayer(doc, lyr, box, docW, docH) {
         if (coreSolid) {
             ok = true;
         } else {
-            // Check 2: Slightly deeper inset (11%) only if all 4 inner corners + center pass?
-            // Keep it strict: floral/text fails even 11% corner check!
-            var inset2 = Math.max(10, Math.min(55, Math.min(vw, vh) * 0.105));
+            // Check 2: Deeper inset (13%) for rounded-corner masks while still rejecting florals/text!
+            var inset2 = Math.max(10, Math.min(60, Math.min(vw, vh) * 0.13));
             var il2 = vl + inset2;
             var it2 = vt + inset2;
             var ir2 = vr - inset2;
@@ -438,9 +467,9 @@ function rIsPixelLayerBlackMask(doc, lyr, box, docW, docH) {
 }
 
 function rCollectUsableFrames(doc, container, docW, docH, out, parentExcluded, strictBlackRect) {
-    var MIN_W = Math.max(160, docW * 0.06);
-    var MIN_H = Math.max(160, docH * 0.14);
-    var MIN_AREA = docW * docH * 0.015;
+    var MIN_W = Math.max(140, docW * 0.055);
+    var MIN_H = Math.max(140, docH * 0.12);
+    var MIN_AREA = docW * docH * 0.012;
     var layers = container.layers;
     for (var i = 0; i < layers.length; i++) {
         var lyr = layers[i];
@@ -451,8 +480,8 @@ function rCollectUsableFrames(doc, container, docW, docH, out, parentExcluded, s
             try {
                 if (!lyr.visible || lyr.allLocked) continue;
             } catch (eG) { continue; }
-            var grpExcl = parentExcluded || rIsExcludedName(nm);
-            // Skip entire decorative LayerSets (Flowers / Text / Clipart / Decor / BG / Overlay)
+            // FIX: Use group-safe exclusion so "Wedding Photos", "Bride Frames", "Couple" are scanned!
+            var grpExcl = parentExcluded || rIsExcludedGroupName(nm);
             if (grpExcl) continue;
             rCollectUsableFrames(doc, lyr, docW, docH, out, false, strictBlackRect);
             continue;
@@ -464,8 +493,8 @@ function rCollectUsableFrames(doc, container, docW, docH, out, parentExcluded, s
         try {
             if (!lyr.visible || lyr.allLocked || lyr.isBackgroundLayer) continue;
             if (rIsClipped(lyr)) continue;
-            if (lyr.opacity < 95) continue;
-            if (lyr.blendMode !== BlendMode.NORMAL) continue;
+            if (lyr.opacity < (strictBlackRect ? 80 : 60)) continue;
+            if (strictBlackRect && lyr.blendMode !== BlendMode.NORMAL) continue;
             k = lyr.kind;
             // ONLY Shape (SOLIDFILL), Pixel (NORMAL), or SmartObject — NEVER TEXT or Adjustments!
             if (k !== LayerKind.NORMAL && k !== LayerKind.SOLIDFILL && k !== LayerKind.SMARTOBJECT) continue;
@@ -490,10 +519,10 @@ function rCollectUsableFrames(doc, container, docW, docH, out, parentExcluded, s
         if (vw >= docW * 0.85 && vh >= docH * 0.85) continue;
         if (vw >= docW * 0.49 && vh >= docH * 0.96) continue;
 
-        // STRICT photo-mask aspect ratio: 1:1 (1.0), 4:3 (1.33), 5:7 (1.40), 6:4 / 10:15 (1.50), up to 1.78!
+        // Photo-mask aspect ratio: 1:1 (1.0), 4:3 (1.33), 5:7 (1.40), 6:4 / 10:15 (1.50), up to 1.85 (strict) / 2.25 (relaxed)
         // Rejects thin banners, borders, dividers, strips!
         var aspect = (vw > 0 && vh > 0) ? Math.max(vw / vh, vh / vw) : 999;
-        if (aspect > 1.78) continue;
+        if (aspect > (strictBlackRect ? 1.85 : 2.25)) continue;
 
         var isSO = (k === LayerKind.SMARTOBJECT);
         var isSolidFill = (k === LayerKind.SOLIDFILL);
@@ -507,7 +536,7 @@ function rCollectUsableFrames(doc, container, docW, docH, out, parentExcluded, s
         var hasVMask = rHasVectorMask(doc, lyr);
         var hasUMask = rHasUserMask(doc, lyr);
 
-        // STRICT shape & color verification (NEVER accept floral PNG, text outline, clipart, colored decor!)
+        // Shape & color verification (NEVER accept floral PNG, text outline, clipart, colored decor!)
         var isConfirmedRect = false;
         var isBlackMask = false;
 
@@ -519,20 +548,22 @@ function rCollectUsableFrames(doc, container, docW, docH, out, parentExcluded, s
             var clrInfo = rGetSolidFillColorInfo(doc, lyr);
             if (clrInfo && clrInfo.ok) {
                 isBlackMask = clrInfo.isBlack;
-                // Strict mode: reject bright colored/pink/gold decor shapes unless a photo is already clipped!
+                // Strict mode rejects non-black shapes; relaxed Pass 2 allows neutral/colored placeholder shapes!
                 if (strictBlackRect && !isBlackMask && !hasClipAbove) continue;
+                if (!strictBlackRect && !isConfirmedRect && !hasClipAbove) isConfirmedRect = true;
             } else if (strictBlackRect && !hasClipAbove && !frameNamed) {
                 continue;
+            } else if (!strictBlackRect) {
+                isConfirmedRect = true;
             }
         } else {
             // NORMAL or SMARTOBJECT:
-            // If it has a vector mask, verify it's a 4..12 point clean rectangle first!
             if (hasVMask) {
                 var vmChk2 = rCheckVectorRectMask(doc, lyr, box);
                 if (vmChk2.checked && !vmChk2.isRect) continue;
                 if (vmChk2.isRect) isConfirmedRect = true;
             }
-            // SmartObjects without a clipped photo or explicit frame name are very often floral/vector clipart PNGs!
+            // SmartObjects without a clipped photo or explicit frame name are skipped in strict pass only
             if (isSO && strictBlackRect && !hasClipAbove && !frameNamed && !isConfirmedRect) {
                 continue;
             }
@@ -541,12 +572,12 @@ function rCollectUsableFrames(doc, container, docW, docH, out, parentExcluded, s
                 if (!rIsSolidRectangularPixelLayer(doc, lyr, box, docW, docH)) continue;
                 isConfirmedRect = true;
             }
-            // Color check on un-clipped pixel masks: MUST be solid black/dark neutral!
+            // Color check on un-clipped pixel masks in strict pass ONLY
             if (!hasClipAbove && strictBlackRect) {
                 var pxClr = rIsPixelLayerBlackMask(doc, lyr, box, docW, docH);
                 if (pxClr.checked) {
                     isBlackMask = pxClr.isBlack;
-                    if (!isBlackMask) continue; // Reject colored floral/gold/white graphic boxes!
+                    if (!isBlackMask) continue;
                 } else if (!frameNamed) {
                     continue;
                 }
@@ -605,23 +636,7 @@ function rSortFramesVisual(entries, docW) {
     return entries;
 }
 
-function rDetectFrames(doc, strictBlackRect) {
-    var docW = doc.width.as("px");
-    var docH = doc.height.as("px");
-    var useStrict = (strictBlackRect !== false); // DEFAULT: TRUE!
-    var all = [];
-    rCollectUsableFrames(doc, doc, docW, docH, all, false, useStrict);
-
-    // If strict black-rect found real frames, NEVER dilute with weaker guesses!
-    var confirmed = [];
-    for (var i = 0; i < all.length; i++) {
-        if (all[i].isBlackMask || all[i].hasClipAbove || all[i].isSolidFill) {
-            confirmed.push(all[i]);
-        }
-    }
-    var chosen = (confirmed.length >= 1) ? confirmed : all;
-
-    // Also tag the single largest frame on each half-page if >= 28% of half-sheet as hero candid candidate
+function rTagHeroFrames(chosen, docW, docH) {
     var halfArea = (docW * 0.5) * docH;
     var bestPage = [-1, -1];
     var bestArea = [0, 0];
@@ -637,8 +652,143 @@ function rDetectFrames(doc, strictBlackRect) {
             chosen[bestPage[pg]].isHeroCandid = true;
         }
     }
+    return chosen;
+}
 
-    return rSortFramesVisual(chosen, docW);
+function rGetSelectedLayerIds() {
+    var ids = [];
+    try {
+        var ref = new ActionReference();
+        ref.putEnumerated(charIDToTypeID("Dcmn"), charIDToTypeID("Ordn"), charIDToTypeID("Trgt"));
+        var desc = executeActionGet(ref);
+        if (desc.hasKey(stringIDToTypeID("targetLayersIDs"))) {
+            var list = desc.getList(stringIDToTypeID("targetLayersIDs"));
+            for (var i = 0; i < list.count; i++) {
+                ids.push(list.getReference(i).getIdentifier());
+            }
+        }
+    } catch (e) {}
+    return ids;
+}
+
+function rSelectLayerById(doc, id) {
+    var d = new ActionDescriptor();
+    var r = new ActionReference();
+    r.putIdentifier(charIDToTypeID("Lyr "), id);
+    d.putReference(charIDToTypeID("null"), r);
+    d.putBoolean(charIDToTypeID("MkVs"), false);
+    executeAction(charIDToTypeID("slct"), d, DialogModes.NO);
+    return doc.activeLayer;
+}
+
+// Collect mask layers manually selected by the user in Photoshop Layers panel!
+function rCollectSelectedMaskLayers(doc) {
+    var docW = doc.width.as("px");
+    var docH = doc.height.as("px");
+    var ids = rGetSelectedLayerIds();
+    var picked = [];
+    var seenIds = {};
+
+    function _pushLayer(lyr) {
+        if (!lyr || lyr.typename !== "ArtLayer") return;
+        try {
+            if (lyr.isBackgroundLayer || lyr.allLocked || lyr.kind === LayerKind.TEXT) return;
+        } catch (eL) { return; }
+        // If user selected a clipped photo layer above a mask, resolve down to its base mask layer!
+        var base = lyr;
+        try {
+            if (rIsClipped(base) && base.parent) {
+                var arr = base.parent.layers;
+                for (var idx = 0; idx < arr.length; idx++) {
+                    if (arr[idx] === base) {
+                        for (var j = idx + 1; j < arr.length; j++) {
+                            if (arr[j].typename === "ArtLayer" && !rIsClipped(arr[j])) {
+                                base = arr[j];
+                                break;
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        } catch (eBase) {}
+        var lid = rGetLayerId(doc, base);
+        if (lid >= 0 && seenIds[lid]) return;
+        if (lid >= 0) seenIds[lid] = true;
+        var box = null;
+        try { box = rGetBoundsPx(base); } catch (eB) { return; }
+        var vl = Math.max(0, box.l);
+        var vt = Math.max(0, box.t);
+        var vr = Math.min(docW, box.r);
+        var vb = Math.min(docH, box.b);
+        var vw = Math.max(0, vr - vl);
+        var vh = Math.max(0, vb - vt);
+        if (vw < 40 || vh < 40) return;
+        var va = vw * vh;
+        var halfSheetArea = (docW * 0.5) * docH;
+        picked.push({
+            layer: base,
+            id: lid,
+            name: String(base.name || ""),
+            box: box,
+            vw: vw,
+            vh: vh,
+            area: va,
+            aspect: Math.max(vw / vh, vh / vw),
+            orient: rOrientOf(vw, vh),
+            page: (box.cx <= docW / 2.0 ? 0 : 1),
+            isHeroCandid: (va >= halfSheetArea * 0.32),
+            isBlackMask: false,
+            isSolidFill: (base.kind === LayerKind.SOLIDFILL),
+            isSO: (base.kind === LayerKind.SMARTOBJECT),
+            hasMask: true,
+            hasClipAbove: false,
+            frameNamed: true,
+            score: 100
+        });
+    }
+
+    if (ids.length > 0) {
+        for (var i = 0; i < ids.length; i++) {
+            try { _pushLayer(rSelectLayerById(doc, ids[i])); } catch (eS) {}
+        }
+    } else if (doc.activeLayer) {
+        _pushLayer(doc.activeLayer);
+    }
+    return rSortFramesVisual(rTagHeroFrames(picked, docW, docH), docW);
+}
+
+var R_LAST_DETECTION_MODE = "strict_black";
+
+function rDetectFrames(doc, strictBlackRect) {
+    var docW = doc.width.as("px");
+    var docH = doc.height.as("px");
+    var useStrict = (strictBlackRect !== false); // DEFAULT: TRUE!
+    var all = [];
+    R_LAST_DETECTION_MODE = useStrict ? "strict_black" : "relaxed_rect";
+    rCollectUsableFrames(doc, doc, docW, docH, all, false, useStrict);
+
+    // If strict black-rect found real frames, NEVER dilute with weaker guesses!
+    var confirmed = [];
+    for (var i = 0; i < all.length; i++) {
+        if (all[i].isBlackMask || all[i].hasClipAbove || all[i].isSolidFill) {
+            confirmed.push(all[i]);
+        }
+    }
+    var chosen = (confirmed.length >= 1) ? confirmed : all;
+
+    // Pass 2 SAFE fallback: only if strict black mask check returned 0 frames,
+    // allow grey/colored/white solid rectangular photo placeholders (still zero floral/text/clipart/bg!)
+    if (!chosen.length && useStrict) {
+        var relaxed = [];
+        rCollectUsableFrames(doc, doc, docW, docH, relaxed, false, false);
+        if (relaxed.length > 0) {
+            R_LAST_DETECTION_MODE = "relaxed_rect";
+            chosen = relaxed;
+        }
+    }
+
+    return rSortFramesVisual(rTagHeroFrames(chosen, docW, docH), docW);
 }
 
 function rSelectLayerIdsMulti(ids) {
@@ -843,19 +993,28 @@ function remoteShowLayersPanel() {
     }
 }
 
-function remoteSelectMaskFrames(count) {
+function remoteSelectMaskFrames(count, options) {
     if (!app.documents.length) {
         return { ok: false, error: "No open PSD document." };
     }
+    var opts = options || {};
+    var useStrict = (opts.strict_rect_black_mask !== false);
     var doc = app.activeDocument;
     var prevDialogs = app.displayDialogs;
     var prevRuler = app.preferences.rulerUnits;
     app.displayDialogs = DialogModes.NO;
     app.preferences.rulerUnits = Units.PIXELS;
     try {
-        var frames = rDetectFrames(doc, true);
+        var frames = rDetectFrames(doc, useStrict);
+        var mode = R_LAST_DETECTION_MODE;
         if (!frames.length) {
-            return { ok: false, masks_found: 0, selected: 0, error: "No solid black rectangular photo masks found (floral/text/clipart excluded)." };
+            return {
+                ok: false,
+                masks_found: 0,
+                selected: 0,
+                detection_mode: mode,
+                error: "No rectangular photo masks found (floral/text/clipart/background excluded). Select mask layer(s) manually in Photoshop and use Manual Mask mode."
+            };
         }
         var want = Math.max(1, Number(count || frames.length));
         if (want > frames.length) want = frames.length;
@@ -875,8 +1034,9 @@ function remoteSelectMaskFrames(count) {
             ok: okSel,
             masks_found: frames.length,
             selected: want,
+            detection_mode: mode,
             names: names,
-            message: "Selected " + want + "/" + frames.length + " black rect mask(s)."
+            message: "Selected " + want + "/" + frames.length + " mask(s) [" + mode + "]."
         };
     } finally {
         app.preferences.rulerUnits = prevRuler;
@@ -912,6 +1072,17 @@ function remoteFindPhotoByNumber(numbers, folderPath) {
     return { ok: out.length > 0, found: out, count: out.length };
 }
 
+function rSelectRgbComposite() {
+    try {
+        var desc = new ActionDescriptor();
+        var ref = new ActionReference();
+        ref.putEnumerated(charIDToTypeID("Chnl"), charIDToTypeID("Chnl"), charIDToTypeID("RGB "));
+        desc.putReference(charIDToTypeID("null"), ref);
+        desc.putBoolean(charIDToTypeID("MkVs"), false);
+        executeAction(charIDToTypeID("slct"), desc, DialogModes.NO);
+    } catch (e) {}
+}
+
 function remotePlacePhotosIntoMasks(photoPaths, options) {
     if (!app.documents.length) {
         return { ok: false, error: "No open PSD document." };
@@ -921,10 +1092,12 @@ function remotePlacePhotosIntoMasks(photoPaths, options) {
     }
 
     var opts = options || {};
-    var strictOrient = (opts.strict_orientation !== false);         // DEFAULT: TRUE
-    var strictBlackRect = (opts.strict_rect_black_mask !== false);  // DEFAULT: TRUE
-    var candidBigFrame = (opts.candid_big_frame !== false);         // DEFAULT: TRUE
-    var keepGroupTogether = (opts.keep_group_together !== false);   // DEFAULT: TRUE
+    var strictOrient = (opts.strict_orientation !== false);                // DEFAULT: TRUE
+    var strictBlackRect = (opts.strict_rect_black_mask !== false);         // DEFAULT: TRUE
+    var candidBigFrame = (opts.candid_big_frame !== false);                // DEFAULT: TRUE
+    var keepGroupTogether = (opts.keep_group_together !== false);          // DEFAULT: TRUE
+    var useSelectedMasks = Boolean(opts.use_selected_masks);               // DEFAULT: FALSE
+    var allowOrientFallback = Boolean(opts.allow_orientation_fallback);    // DEFAULT: FALSE
     var metaMap = rBuildMetaMap(opts.photo_meta);
 
     var doc = app.activeDocument;
@@ -937,17 +1110,43 @@ function remotePlacePhotosIntoMasks(photoPaths, options) {
     var skippedOrientation = [];
     var failed = [];
     var frames = [];
+    var detectionMode = "strict_black";
 
     try {
-        frames = rDetectFrames(doc, strictBlackRect);
+        // 1. If user explicitly asked to fill manually selected masks in Photoshop, honor them first!
+        if (useSelectedMasks) {
+            frames = rCollectSelectedMaskLayers(doc);
+            if (frames.length > 0) {
+                detectionMode = "manual_selected";
+                // In explicit manual mask mode, user chose exact masks -> allow fit fallback if orientation differs
+                allowOrientFallback = true;
+            }
+        }
+
+        // 2. Otherwise auto-detect (Pass 1 strict black rect -> Pass 2 safe relaxed rect placeholder)
+        if (!frames.length) {
+            frames = rDetectFrames(doc, strictBlackRect);
+            detectionMode = R_LAST_DETECTION_MODE;
+        }
+
+        // 3. Final safety fallback: if auto-detect still found 0, check if user selected mask layer(s) in PS
+        if (!frames.length) {
+            var manualFallback = rCollectSelectedMaskLayers(doc);
+            if (manualFallback.length > 0) {
+                frames = manualFallback;
+                detectionMode = "manual_selected";
+            }
+        }
+
         if (!frames.length) {
             return {
                 ok: false,
                 masks_found: 0,
                 placed: 0,
+                detection_mode: detectionMode,
                 placed_paths: [],
                 skipped_orientation: [],
-                error: "No solid black rectangular photo masks found (floral/text/clipart/background excluded)."
+                error: "No usable photo masks found in " + doc.name + " (floral/text/clipart/background excluded). Select the mask layer(s) in Photoshop and try Manual Mask mode."
             };
         }
 
@@ -998,7 +1197,9 @@ function remotePlacePhotosIntoMasks(photoPaths, options) {
             else if (keepGroupTogether && it.isGroup) groupItems.push(it);
             else regularItems.push(it);
         }
-        var orderedQueue = candidItems.concat(groupItems).concat(regularItems);
+        var orderedQueue = (detectionMode === "manual_selected" && useSelectedMasks)
+            ? workItems
+            : candidItems.concat(groupItems).concat(regularItems);
 
         // Determine preferred half-sheet page for group photos (the page with the MOST non-hero horizontal frames)
         var preferredGroupPage = -1;
@@ -1022,11 +1223,26 @@ function remotePlacePhotosIntoMasks(photoPaths, options) {
 
             // If we have orientation metadata, pick exact matching unused frame BEFORE placing!
             var targetIdx = -1;
-            if (ph.orient) {
+            if (detectionMode === "manual_selected" && useSelectedMasks) {
+                // Exact 1 -> 2 -> 3 order into user's manually selected masks
+                for (var mf = 0; mf < frames.length; mf++) {
+                    if (!usedFrameFlags[mf]) { targetIdx = mf; break; }
+                }
+                if (targetIdx < 0) {
+                    skippedOrientation.push(rFileNameOnly(ph.path) + " (no free mask)");
+                    continue;
+                }
+            } else if (ph.orient) {
                 targetIdx = rPickBestFrameIndex(
                     ph, frames, usedFrameFlags, strictOrient, candidBigFrame,
                     (keepGroupTogether && ph.isGroup) ? preferredGroupPage : -1
                 );
+                if (targetIdx < 0 && allowOrientFallback) {
+                    targetIdx = rPickBestFrameIndex(
+                        ph, frames, usedFrameFlags, false, candidBigFrame,
+                        (keepGroupTogether && ph.isGroup) ? preferredGroupPage : -1
+                    );
+                }
                 if (targetIdx < 0) {
                     skippedOrientation.push(rFileNameOnly(ph.path) + " (" + ph.orient + ")");
                     continue;
@@ -1046,7 +1262,9 @@ function remotePlacePhotosIntoMasks(photoPaths, options) {
             var oldClips = rGetClippedAbove(fr.layer);
             var placed = null;
             try {
+                try { if (fr.layer.allLocked) fr.layer.allLocked = false; } catch (eUL) {}
                 doc.activeLayer = fr.layer;
+                rSelectRgbComposite();
                 var desc = new ActionDescriptor();
                 desc.putPath(charIDToTypeID("null"), ph.file);
                 desc.putEnumerated(charIDToTypeID("FTcs"), charIDToTypeID("QCSt"), charIDToTypeID("Qcsa"));
@@ -1058,11 +1276,10 @@ function remotePlacePhotosIntoMasks(photoPaths, options) {
                 }
 
                 // Runtime safety net: if caller didn't supply metadata, verify actual placed layer orientation NOW!
-                if (!ph.orient && strictOrient) {
+                if (!ph.orient && strictOrient && !allowOrientFallback && !(detectionMode === "manual_selected" && useSelectedMasks)) {
                     var pbCheck = rGetBoundsPx(placed);
                     var realOrient = rOrientOf(pbCheck.w, pbCheck.h);
                     if ((realOrient === "V" && fr.orient !== "V") || (realOrient === "H" && fr.orient !== "H")) {
-                        // Search for a matching unused frame!
                         var altIdx = rPickBestFrameIndex(
                             { w: pbCheck.w, h: pbCheck.h, orient: realOrient, isCandid: ph.isCandid, isGroup: ph.isGroup },
                             frames, usedFrameFlags, true, candidBigFrame,
@@ -1094,6 +1311,14 @@ function remotePlacePhotosIntoMasks(photoPaths, options) {
                 if (!rIsClippedVerify(doc, placed)) {
                     try { placed.grouped = true; } catch (eG2) {}
                 }
+                // One extra retry after re-selecting directly above mask base
+                if (!rIsClippedVerify(doc, placed)) {
+                    try {
+                        placed.move(fr.layer, ElementPlacement.PLACEBEFORE);
+                        doc.activeLayer = placed;
+                        executeAction(stringIDToTypeID("groupEvent"), undefined, DialogModes.NO);
+                    } catch (eG3) {}
+                }
                 if (!rIsClippedVerify(doc, placed)) {
                     try { placed.remove(); } catch (eRm) {}
                     failed.push("Clip failed on " + fr.name);
@@ -1124,9 +1349,13 @@ function remotePlacePhotosIntoMasks(photoPaths, options) {
     }
 
     var remaining = Math.max(0, frames.length - placedPaths.length);
-    var msg = "Placed " + placedPaths.length + "/" + frames.length + " black rect mask(s) (" + remaining + " left empty).";
+    var msg = "Placed " + placedPaths.length + "/" + frames.length + " mask(s) [" + detectionMode + "] (" + remaining + " left empty).";
     if (skippedOrientation.length > 0) {
         msg += " Skipped " + skippedOrientation.length + " (orientation mismatch: " + skippedOrientation.join(", ") + ").";
+    }
+    var errText = failed.join("; ");
+    if (placedPaths.length === 0 && !errText && skippedOrientation.length > 0) {
+        errText = "0 photos placed: " + skippedOrientation.length + " photo(s) did not match frame orientation (" + skippedOrientation.join(", ") + "). Enable Fit Fallback or pick matching PSD.";
     }
     return {
         ok: placedPaths.length > 0 && failed.length === 0,
@@ -1134,11 +1363,12 @@ function remotePlacePhotosIntoMasks(photoPaths, options) {
         wanted: photoPaths.length,
         masks_found: frames.length,
         remaining_empty: remaining,
+        detection_mode: detectionMode,
         placed_paths: placedPaths,
         skipped_orientation: skippedOrientation,
         failed: failed,
         message: msg,
-        error: failed.join("; ")
+        error: errText
     };
 }
 

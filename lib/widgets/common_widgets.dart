@@ -321,28 +321,28 @@ class EmptyStateBox extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Container(
-              width: 60,
-              height: 60,
+              width: 56,
+              height: 56,
               decoration: BoxDecoration(
                 color: StudioColors.surfaceElevated,
-                borderRadius: BorderRadius.circular(18),
+                borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: StudioColors.border),
               ),
-              child: Icon(icon, color: StudioColors.gold, size: 28),
+              child: Icon(icon, color: StudioColors.gold, size: 26),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
             Text(
               title,
               textAlign: TextAlign.center,
               style: const TextStyle(
                 color: StudioColors.textPrimary,
-                fontSize: 16,
+                fontSize: 15,
                 fontWeight: FontWeight.w700,
               ),
             ),
@@ -350,10 +350,10 @@ class EmptyStateBox extends StatelessWidget {
             Text(
               message,
               textAlign: TextAlign.center,
-              style: const TextStyle(color: StudioColors.textSecondary, fontSize: 13),
+              style: const TextStyle(color: StudioColors.textSecondary, fontSize: 12.5),
             ),
             if (actionLabel != null && onAction != null) ...[
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
               OutlinedButton.icon(
                 onPressed: onAction,
                 icon: const Icon(Icons.refresh, size: 18),

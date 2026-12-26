@@ -11,6 +11,7 @@ import '../services/voice_service.dart';
 
 enum StudioSection {
   home,
+  manualAiAlbum,
   voice,
   liveScreen,
   albumManager,
@@ -102,6 +103,11 @@ class StudioController extends ChangeNotifier {
   PsdItem? selectedPsd;
   bool loadingPsds = false;
   String psdsError = '';
+
+  // Placement & masking options (strict black rect + V<->V/H<->H by default, with user overrides)
+  bool allowOrientationFallback = false;
+  bool useSelectedMasks = false;
+  bool strictBlackRect = true;
 
   // Job queue
   JobItem? currentJob;
@@ -816,11 +822,68 @@ class StudioController extends ChangeNotifier {
 
   Future<void> selectProject(ProjectInfo project) async {
     activeProject = project;
-    await savePreferences(prefs.copyWith(lastProjectId: project.id));
+    await savePreferences(
+      prefs.copyWith(
+        lastProjectId: project.id,
+        lastPhotoFolder: project.photoFolder.isNotEmpty ? project.photoFolder : prefs.lastPhotoFolder,
+        lastPsdFolder: project.psdFolder.isNotEmpty ? project.psdFolder : prefs.lastPsdFolder,
+      ),
+    );
     await runStudioAction(
-      action: 'select_project',
-      label: 'Select ${project.name}',
-      params: {'project_id': project.id},
+      action: 'open_project',
+      label: 'Open ${project.name}',
+      params: {
+        if (project.path.isNotEmpty) 'path': project.path,
+        'project_id': project.id,
+      },
+    );
+  }
+
+  void setPlacementOptions({
+    bool? allowFallback,
+    bool? selectedMasks,
+    bool? strictBlack,
+  }) {
+    if (allowFallback != null) allowOrientationFallback = allowFallback;
+    if (selectedMasks != null) useSelectedMasks = selectedMasks;
+    if (strictBlack != null) strictBlackRect = strictBlack;
+    notifyListeners();
+  }
+
+  Future<bool> openManualAiAlbumOnPc() {
+    return runStudioAction(
+      action: 'open_manual_auto',
+      label: 'Open Manual Auto Album (PC)',
+    );
+  }
+
+  Future<bool> openDesignLibraryOnPc() {
+    return runStudioAction(
+      action: 'open_design_library',
+      label: 'Open Design Library (PC)',
+    );
+  }
+
+  Future<bool> openOneClickQueueOnPc() {
+    return runStudioAction(
+      action: 'open_one_click_queue',
+      label: 'Open One-Click Queue (PC)',
+    );
+  }
+
+  Future<bool> runQuickBarAction(String action, String label) {
+    return runStudioAction(
+      action: action,
+      label: label,
+      isPhotoshopEdit: true,
+    );
+  }
+
+  Future<bool> setPcPhotoFolder(String folderPath, {String kind = 'trad'}) {
+    return runStudioAction(
+      action: 'set_photo_folder',
+      label: 'Set ${kind == 'candid' ? 'Candid' : 'Photo'} Folder',
+      params: {'path': folderPath, 'kind': kind},
     );
   }
 
@@ -918,7 +981,15 @@ class StudioController extends ChangeNotifier {
   /// preserved across Traditional/Candid filters and search changes.
   List<PhotoItem> get selectedPhotos => List<PhotoItem>.unmodifiable(_selectedPhotosOrdered);
 
-  Future<bool> sendSelectedPhotosToPhotoshop({PsdItem? targetPsd}) async {
+  Future<bool> sendSelectedPhotosToPhotoshop({
+    PsdItem? targetPsd,
+    bool? strictOrientationOverride,
+    bool? allowOrientationFallbackOverride,
+    bool? useSelectedMasksOverride,
+    bool? strictBlackRectOverride,
+    bool candidBigFrame = true,
+    String albumMode = 'manual',
+  }) async {
     final psd = targetPsd ?? selectedPsd;
     if (targetPsd != null) {
       selectedPsd = targetPsd;
@@ -930,27 +1001,34 @@ class StudioController extends ChangeNotifier {
       setBanner('Select at least one photo first.', error: true);
       return false;
     }
+    final useManualMasks = useSelectedMasksOverride ?? useSelectedMasks;
+    final allowFallback = allowOrientationFallbackOverride ?? allowOrientationFallback;
+    final useStrictOrient = strictOrientationOverride ?? !useManualMasks;
+    final useStrictBlack = strictBlackRectOverride ?? strictBlackRect;
+
     final photoMeta = ordered
         .map((p) => <String, dynamic>{
               'path': p.path,
               'width': p.width,
               'height': p.height,
               'orientation': p.orientCode,
-              'kind': p.effectiveCandid ? 'candid' : 'traditional',
-              'is_candid': p.effectiveCandid,
+              'kind': (p.effectiveCandid || albumMode == 'candid') ? 'candid' : 'traditional',
+              'is_candid': p.effectiveCandid || albumMode == 'candid',
               'is_group': p.effectiveGroup,
             })
         .toList();
     final photoKinds = <String, String>{
-      for (final p in ordered) p.path: p.effectiveCandid ? 'candid' : 'traditional',
+      for (final p in ordered) p.path: (p.effectiveCandid || albumMode == 'candid') ? 'candid' : 'traditional',
     };
 
     lastActionResult = const {};
     final ok = await runStudioAction(
       action: 'place_photos',
-      label: psd != null
-          ? 'Place ${refs.length} photo(s) in ${psd.filename}'
-          : 'Place ${refs.length} photo(s) in PS',
+      label: useManualMasks
+          ? 'Fill ${refs.length} selected mask(s)'
+          : (psd != null
+              ? 'Place ${refs.length} photo(s) in ${psd.filename}'
+              : 'Place ${refs.length} photo(s) in PS'),
       params: {
         'photos': refs,
         'photo_paths': refs,
@@ -960,16 +1038,19 @@ class StudioController extends ChangeNotifier {
         'photo_kinds': photoKinds,
         'order': List<int>.generate(refs.length, (i) => i + 1),
         'priority_order': true,
-        'strict_orientation': true,
-        'strict_rect_black_mask': true,
-        'candid_big_frame': true,
+        'strict_orientation': useStrictOrient,
+        'allow_orientation_fallback': allowFallback,
+        'strict_rect_black_mask': useStrictBlack,
+        'use_selected_masks': useManualMasks,
+        'candid_big_frame': candidBigFrame,
         'keep_group_together': true,
         'exclude_non_frame_layers': true,
-        'fill_mode': 'selected_order',
+        'album_mode': albumMode,
+        'fill_mode': useManualMasks ? 'manual_selected' : 'selected_order',
         'partial_fill': true,
         'allow_fewer_photos': true,
         'leave_remaining_empty': true,
-        'exact_psd_only': psd != null,
+        'exact_psd_only': psd != null && !useManualMasks,
         'ending_numbers': ordered.map((p) => p.displayEnding).where((s) => s.isNotEmpty).toList(),
         if (psd != null) ...{
           'psd': psd.path,
@@ -986,6 +1067,7 @@ class StudioController extends ChangeNotifier {
       final rawPlaced = lastActionResult['placed_paths'];
       final skippedRaw = lastActionResult['skipped_orientation'];
       final skippedList = skippedRaw is List ? skippedRaw.map((e) => e.toString()).toList() : const <String>[];
+      final modeUsed = (lastActionResult['detection_mode'] ?? '').toString();
 
       final Set<String>? placedNormSet = rawPlaced is List
           ? rawPlaced.map((e) => e.toString().replaceAll('\\', '/').toLowerCase()).toSet()
@@ -1007,15 +1089,16 @@ class StudioController extends ChangeNotifier {
       selectedPhotoIds.clear();
       _selectedPhotosOrdered.clear();
 
+      final modeTag = modeUsed.isNotEmpty ? ' [$modeUsed]' : '';
       if (skippedList.isNotEmpty) {
         setBanner(
-          'Placed $hiddenNow photo(s) • Skipped ${skippedList.length} (orientation mismatch: ${skippedList.join(", ")}).',
-          error: false,
+          'Placed $hiddenNow photo(s)$modeTag • Skipped ${skippedList.length} (orientation mismatch: ${skippedList.join(", ")}).',
+          error: hiddenNow == 0,
           success: hiddenNow > 0,
         );
       } else {
         setBanner(
-          'Placed $hiddenNow photo(s) (strict V↔V / H↔H, black rect masks only)${psd != null ? " into ${psd.filename}" : ""} & moved to Hidden.',
+          'Placed $hiddenNow photo(s)$modeTag${psd != null ? " into ${psd.filename}" : ""} & moved to Hidden.',
           success: true,
         );
       }
