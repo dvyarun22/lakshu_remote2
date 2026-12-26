@@ -97,41 +97,51 @@ jobs:
 
           # Optional persistent release signing via GitHub Secrets so in-app updates install in-place without uninstalling.
           if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > android/app/upload-keystore.jks
+            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | tr -d '\n\r ' | base64 -d > android/app/upload-keystore.jks
+            test -s android/app/upload-keystore.jks
             cat > android/key.properties <<EOF
           storePassword=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           keyPassword=${{ secrets.ANDROID_KEY_PASSWORD }}
           keyAlias=${{ secrets.ANDROID_KEY_ALIAS }}
           storeFile=upload-keystore.jks
           EOF
-            sed -i 's/^          //' android/key.properties
             python3 - <<'PY'
+          import re
           p = 'android/app/build.gradle'
-          s = open(p).read()
-          header = '''def keystoreProperties = new Properties()
-          def keystorePropertiesFile = rootProject.file('key.properties')
-          if (keystorePropertiesFile.exists()) {
-              keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
-          }
-          '''
-          s = header + '\n' + s
-          s = s.replace(
-              'buildTypes {',
-              '''signingConfigs {
-                  release {
-                      keyAlias keystoreProperties['keyAlias']
-                      keyPassword keystoreProperties['keyPassword']
-                      storeFile file(keystoreProperties['storeFile'])
-                      storePassword keystoreProperties['storePassword']
-                  }
-              }
-
-              buildTypes {''',
-              1,
+          s = open(p, encoding='utf-8').read()
+          props_block = (
+              "def keystoreProperties = new Properties()\n"
+              "def keystorePropertiesFile = rootProject.file('key.properties')\n"
+              "if (keystorePropertiesFile.exists()) {\n"
+              "    keystoreProperties.load(new java.io.FileInputStream(keystorePropertiesFile))\n"
+              "}\n\n"
           )
+          # Gradle 8.x requires plugins {} to stay strictly before any Groovy statements!
+          if re.search(r'^android\s*\{', s, flags=re.M):
+              s = re.sub(r'^(android\s*\{)', props_block + r'\1', s, count=1, flags=re.M)
+          else:
+              raise SystemExit("ERROR: Could not locate 'android {' block in android/app/build.gradle")
+
+          signing_block = (
+              "signingConfigs {\n"
+              "        release {\n"
+              "            keyAlias keystoreProperties['keyAlias']\n"
+              "            keyPassword keystoreProperties['keyPassword']\n"
+              "            storeFile file(keystoreProperties['storeFile'])\n"
+              "            storePassword keystoreProperties['storePassword']\n"
+              "        }\n"
+              "    }\n\n"
+              "    buildTypes {"
+          )
+          if 'buildTypes {' not in s:
+              raise SystemExit("ERROR: Could not locate 'buildTypes {' block in android/app/build.gradle")
+          s = s.replace('buildTypes {', signing_block, 1)
           s = s.replace('signingConfig = signingConfigs.debug', 'signingConfig = signingConfigs.release')
           s = s.replace('signingConfig signingConfigs.debug', 'signingConfig signingConfigs.release')
-          open(p, 'w').write(s)
+          if 'signingConfigs.release' not in s:
+              raise SystemExit("ERROR: Failed to switch release buildType to signingConfigs.release")
+          open(p, 'w', encoding='utf-8').write(s)
+          print("VERIFIED persistent release signing configured in android/app/build.gradle")
           PY
           else
             echo "NOTE: No ANDROID_KEYSTORE_BASE64 secret set; APK will use ephemeral debug signing."
@@ -150,6 +160,8 @@ jobs:
             --build-number="${BUILD_NUM}" \
             --dart-define="APP_VERSION=${VER_NAME}" \
             --dart-define="APP_BUILD_NUMBER=${BUILD_NUM}"
+          echo "=== APK Signing Certificate ==="
+          keytool -printcert -jarfile build/app/outputs/flutter-apk/app-release.apk | grep -E "Owner:|SHA256:" || true
           cat > build/app/outputs/flutter-apk/version.json <<EOF
           {
             "version_name": "${VER_NAME}",
