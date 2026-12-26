@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>lakshu — Lakshu Trendz Cinematography AR Memory</title>
+<script src="https://aframe.io/releases/1.5.0/aframe.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image-aframe.prod.js"></script>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    background: #0b0d12; font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  }
+  #overlay {
+    position: fixed; inset: 0; z-index: 1000;
+    background: radial-gradient(circle at 50% 35%, #1e2438 0%, #090b10 75%);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; color: #f3f6fb; padding: 24px;
+    transition: opacity .35s ease;
+  }
+  #overlay.hidden { opacity: 0; pointer-events: none; }
+  .studio {
+    font-size: 11px; font-weight: 800; letter-spacing: 2.2px; text-transform: uppercase;
+    color: #f5c542; margin-bottom: 10px;
+  }
+  h1 { margin: 0 0 8px; font-size: 24px; font-weight: 800; }
+  p.sub { margin: 0 0 24px; font-size: 13px; color: #9aa4bd; max-width: 320px; line-height: 1.5; }
+  #startBtn {
+    border: 0; border-radius: 999px; padding: 14px 32px;
+    background: linear-gradient(135deg, #f5c542 0%, #c9971a 100%);
+    color: #111318; font-size: 15px; font-weight: 800; cursor: pointer;
+    box-shadow: 0 10px 28px rgba(245,197,66,.35);
+  }
+  #hintPill {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 900;
+    background: rgba(11,13,18,.82); border: 1px solid rgba(245,197,66,.45);
+    color: #f5c542; padding: 8px 18px; border-radius: 999px; font-size: 12px; font-weight: 700;
+    pointer-events: none; transition: opacity .3s;
+  }
+  #hintPill.hidden { opacity: 0; }
+  #muteBtn {
+    position: fixed; top: 16px; right: 16px; z-index: 950;
+    width: 44px; height: 44px; border-radius: 50%;
+    border: 1px solid rgba(245,197,66,.5); background: rgba(11,13,18,.82);
+    color: #f5c542; font-size: 18px; font-weight: 700; cursor: pointer;
+    display: none; align-items: center; justify-content: center;
+  }
+  #muteBtn.visible { display: flex; }
+  .brand-loader {
+    position: fixed; top: 16px; left: 16px; z-index: 920;
+    color: rgba(245,197,66,.9); font-size: 10px; font-weight: 800; letter-spacing: 1.4px;
+    text-transform: uppercase; text-shadow: 0 2px 6px rgba(0,0,0,.8); pointer-events: none;
+  }
+</style>
+</head>
+<body>
+  <div id="overlay">
+    <div class="studio">Lakshu Trendz Cinematography</div>
+    <h1>lakshu</h1>
+    <p class="sub">Tap below, allow Camera access, and point your phone camera straight at the photo frame to watch your living memory.</p>
+    <button id="startBtn" type="button">Tap to Start AR</button>
+  </div>
+
+  <div class="brand-loader">Lakshu Trendz Cinematography</div>
+  <div id="hintPill" class="hidden">Point camera at the photo frame</div>
+  <button id="muteBtn" type="button" title="Toggle Sound">🔊</button>
+
+  <a-scene
+    id="arScene"
+    mindar-image="imageTargetSrc: ./targets.mind; autoStart: false; filterMinCF: 0.0001; filterBeta: 0.001; uiLoading: no; uiScanning: no;"
+    color-space="sRGB"
+    renderer="colorManagement: true, physicallyCorrectLights"
+    vr-mode-ui="enabled: false"
+    device-orientation-permission-ui="enabled: false">
+    <a-assets>
+      <video id="memVideo" src="./video.mp4" preload="auto" loop crossorigin="anonymous" playsinline webkit-playsinline muted></video>
+    </a-assets>
+
+    <a-camera position="0 0 0" look-controls="enabled: false"></a-camera>
+
+    <a-entity id="targetEntity" mindar-image-target="targetIndex: 0">
+      <a-video src="#memVideo" position="0 0 0" width="1" height="0.6739"></a-video>
+    </a-entity>
+  </a-scene>
+
+<script>
+  const overlay = document.getElementById("overlay");
+  const startBtn = document.getElementById("startBtn");
+  const sceneEl = document.getElementById("arScene");
+  const videoEl = document.getElementById("memVideo");
+  const targetEl = document.getElementById("targetEntity");
+  const hintPill = document.getElementById("hintPill");
+  const muteBtn = document.getElementById("muteBtn");
+
+  let arStarted = false;
+  let userMuted = false;
+
+  startBtn.addEventListener("click", async () => {
+    startBtn.disabled = true;
+    startBtn.textContent = "Starting Camera...";
+    try {
+      // Unlock audio playback on iOS Safari & Android Chrome inside user gesture
+      videoEl.muted = false;
+      const playPromise = videoEl.play();
+      if (playPromise && playPromise.catch) {
+        await playPromise.catch(() => {});
+      }
+      videoEl.pause();
+      videoEl.currentTime = 0;
+
+      const arSystem = sceneEl.systems["mindar-image-system"];
+      if (arSystem && arSystem.start) {
+        await arSystem.start();
+      }
+      arStarted = true;
+      overlay.classList.add("hidden");
+      hintPill.classList.remove("hidden");
+      muteBtn.classList.add("visible");
+    } catch (err) {
+      startBtn.disabled = false;
+      startBtn.textContent = "Tap to Start AR";
+      alert("Camera permission is required to view AR memory.");
+    }
+  });
+
+  targetEl.addEventListener("targetFound", () => {
+    if (!arStarted) return;
+    hintPill.classList.add("hidden");
+    videoEl.muted = userMuted;
+    videoEl.play().catch(() => {
+      videoEl.muted = true;
+      muteBtn.textContent = "🔇";
+      videoEl.play().catch(() => {});
+    });
+  });
+
+  targetEl.addEventListener("targetLost", () => {
+    videoEl.pause();
+    if (arStarted) hintPill.classList.remove("hidden");
+  });
+
+  muteBtn.addEventListener("click", () => {
+    userMuted = !userMuted;
+    videoEl.muted = userMuted;
+    muteBtn.textContent = userMuted ? "🔇" : "🔊";
+  });
+</script>
+</body>
+</html>
