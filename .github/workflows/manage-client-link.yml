@@ -1,0 +1,106 @@
+name: Manage Client AR Link
+
+on:
+  workflow_dispatch:
+    inputs:
+      slug:
+        description: 'Client link folder name (e.g. lakshu)'
+        required: true
+        default: 'lakshu'
+        type: string
+      action:
+        description: 'Action: open, close, or remove_files'
+        required: true
+        default: 'close'
+        type: choice
+        options:
+          - open
+          - close
+          - remove_files
+      closed_message:
+        description: 'Optional message shown when closed'
+        required: false
+        default: 'This AR link has been closed by Lakshu Trendz Cinematography. Contact the studio to reopen it.'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  update-link:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Update client_links.json
+        env:
+          LINK_SLUG: ${{ inputs.slug }}
+          LINK_ACTION: ${{ inputs.action }}
+          CLOSED_MSG: ${{ inputs.closed_message }}
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, re, shutil
+          from pathlib import Path
+
+          slug = os.environ["LINK_SLUG"].strip().strip("/")
+          action = os.environ["LINK_ACTION"].strip().lower()
+          closed_msg = os.environ.get("CLOSED_MSG", "").strip()
+
+          if not re.fullmatch(r"[A-Za-z0-9_\-]+", slug):
+              raise SystemExit(f"Invalid slug: {slug!r}")
+
+          cfg_path = Path("client_links.json")
+          if cfg_path.exists():
+              data = json.loads(cfg_path.read_text(encoding="utf-8"))
+          else:
+              data = {"updated_at": "", "links": {}}
+
+          links = data.setdefault("links", {})
+          entry = links.get(slug) or {
+              "title": f"{slug} — Lakshu Trendz Cinematography AR Memory",
+              "active": True,
+              "url": f"./{slug}/",
+              "closed_message": closed_msg or "This AR link has been closed by Lakshu Trendz Cinematography.",
+          }
+
+          if action == "open":
+              entry["active"] = True
+          elif action == "close":
+              entry["active"] = False
+              if closed_msg:
+                  entry["closed_message"] = closed_msg
+          elif action == "remove_files":
+              entry["active"] = False
+              if closed_msg:
+                  entry["closed_message"] = closed_msg
+              target_dir = Path(slug)
+              if target_dir.is_dir():
+                  for fname in ("video.mp4", "targets.mind"):
+                      f = target_dir / fname
+                      if f.exists():
+                          f.unlink()
+          else:
+              raise SystemExit(f"Unsupported action: {action!r}")
+
+          links[slug] = entry
+          data["updated_at"] = datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+          cfg_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+          url = f"https://dvyarun22.github.io/lakshu_remote2/{slug}/"
+          print(f"Client link '{slug}' set to action='{action}' (active={entry['active']})")
+          print(f"Permanent URL: {url}")
+          PY
+
+      - name: Commit and push change
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A client_links.json "${{ inputs.slug }}" || true
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          git commit -m "AR link '${{ inputs.slug }}' -> ${{ inputs.action }}"
+          git push origin main

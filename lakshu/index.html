@@ -31,6 +31,13 @@
     color: #111318; font-size: 15px; font-weight: 800; cursor: pointer;
     box-shadow: 0 10px 28px rgba(245,197,66,.35);
   }
+  #startBtn:disabled { opacity: .65; cursor: not-allowed; }
+  #closedBadge {
+    display: none; padding: 10px 18px; border-radius: 999px;
+    background: rgba(239,68,68,.18); border: 1px solid rgba(239,68,68,.55);
+    color: #fca5a5; font-size: 12px; font-weight: 800; letter-spacing: .6px;
+    margin-bottom: 12px;
+  }
   #hintPill {
     position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 900;
     background: rgba(11,13,18,.82); border: 1px solid rgba(245,197,66,.45);
@@ -56,8 +63,9 @@
 <body>
   <div id="overlay">
     <div class="studio">Lakshu Trendz Cinematography</div>
-    <h1>lakshu</h1>
-    <p class="sub">Tap below, allow Camera access, and point your phone camera straight at the photo frame to watch your living memory.</p>
+    <div id="closedBadge">LINK CLOSED • லிங்க் மூடப்பட்டது</div>
+    <h1 id="titleEl">lakshu</h1>
+    <p class="sub" id="subtitleEl">Tap below, allow Camera access, and point your phone camera straight at the photo frame to watch your living memory.</p>
     <button id="startBtn" type="button">Tap to Start AR</button>
   </div>
 
@@ -84,8 +92,12 @@
   </a-scene>
 
 <script>
+  const LINK_SLUG = "lakshu";
   const overlay = document.getElementById("overlay");
   const startBtn = document.getElementById("startBtn");
+  const closedBadge = document.getElementById("closedBadge");
+  const titleEl = document.getElementById("titleEl");
+  const subtitleEl = document.getElementById("subtitleEl");
   const sceneEl = document.getElementById("arScene");
   const videoEl = document.getElementById("memVideo");
   const targetEl = document.getElementById("targetEntity");
@@ -94,9 +106,46 @@
 
   let arStarted = false;
   let userMuted = false;
+  let linkClosed = false;
+
+  function showClosedState(message) {
+    linkClosed = true;
+    closedBadge.style.display = "inline-block";
+    titleEl.textContent = "Link Unavailable";
+    subtitleEl.textContent = message || "This AR link has been closed by Lakshu Trendz Cinematography.";
+    startBtn.style.display = "none";
+    hintPill.classList.add("hidden");
+    muteBtn.classList.remove("visible");
+    overlay.classList.remove("hidden");
+    try { videoEl.pause(); videoEl.removeAttribute("src"); videoEl.load(); } catch (_) {}
+  }
+
+  async function checkLinkStatus() {
+    try {
+      const res = await fetch("../client_links.json?t=" + Date.now(), { cache: "no-store" });
+      if (!res.ok) return true;
+      const data = await res.json();
+      const entry = data && data.links && data.links[LINK_SLUG];
+      if (entry && entry.active === false) {
+        showClosedState(entry.closed_message);
+        return false;
+      }
+      return true;
+    } catch (_) {
+      // Keep permanent link working offline/on flaky mobile DNS when JSON check is unreachable
+      return true;
+    }
+  }
+
+  // Check immediately on load so closed links never show the AR button
+  checkLinkStatus();
 
   startBtn.addEventListener("click", async () => {
     startBtn.disabled = true;
+    startBtn.textContent = "Checking Link...";
+    const active = await checkLinkStatus();
+    if (!active || linkClosed) return;
+
     startBtn.textContent = "Starting Camera...";
     try {
       // Unlock audio playback on iOS Safari & Android Chrome inside user gesture
@@ -124,7 +173,7 @@
   });
 
   targetEl.addEventListener("targetFound", () => {
-    if (!arStarted) return;
+    if (!arStarted || linkClosed) return;
     hintPill.classList.add("hidden");
     videoEl.muted = userMuted;
     videoEl.play().catch(() => {
@@ -136,7 +185,7 @@
 
   targetEl.addEventListener("targetLost", () => {
     videoEl.pause();
-    if (arStarted) hintPill.classList.remove("hidden");
+    if (arStarted && !linkClosed) hintPill.classList.remove("hidden");
   });
 
   muteBtn.addEventListener("click", () => {
