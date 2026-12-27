@@ -865,6 +865,21 @@ class _ManualAiAlbumScreenState extends State<ManualAiAlbumScreen> {
           value: ctrl.strictBlackRect,
           onChanged: (v) => ctrl.setPlacementOptions(strictBlack: v),
         ),
+        SwitchListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          activeColor: StudioColors.success,
+          title: const Text('Auto-Move → Finishing/', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+          subtitle: const Text('Moves used photos to source folder/Finishing', style: TextStyle(fontSize: 10.5)),
+          value: ctrl.autoMoveToFinishing,
+          onChanged: (v) => ctrl.setPlacementOptions(moveToFinishing: v),
+        ),
+        if (ctrl.selectedPhotoIds.isNotEmpty)
+          _toolButton(
+            'Move ${ctrl.selectedPhotoIds.length} → Finishing/',
+            Icons.drive_file_move_outlined,
+            () => ctrl.moveSelectedToFinishing(),
+          ),
         const Divider(height: 18),
         const SectionHeader(title: 'PC Studio Launch'),
         const SizedBox(height: 6),

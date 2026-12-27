@@ -62,6 +62,7 @@
                 '  "selected": ' + Math.round(Number((obj && obj.selected) || 0)) + ',',
                 '  "placed": ' + Math.round(Number((obj && obj.placed) || 0)) + ',',
                 '  "remaining_empty": ' + Math.round(Number((obj && obj.remaining_empty) || 0)) + ',',
+                '  "moved_to_finishing": ' + Math.round(Number((obj && obj.moved_to_finishing) || 0)) + ',',
                 '  "detection_mode": "' + esc((obj && obj.detection_mode) || "") + '",',
                 '  "placed_paths": ' + jsonStrArr(obj && obj.placed_paths) + ',',
                 '  "skipped_orientation": ' + jsonStrArr(obj && obj.skipped_orientation) + ',',
@@ -120,6 +121,7 @@
                 keep_group_together: job.keep_group_together,
                 use_selected_masks: job.use_selected_masks,
                 allow_orientation_fallback: job.allow_orientation_fallback,
+                move_to_finishing_in_jsx: job.move_to_finishing_in_jsx,
                 album_mode: job.album_mode,
                 photo_meta: job.photo_meta
             });
