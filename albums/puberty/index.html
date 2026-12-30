@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
-<title>Puberty — 3D Album Flipbook</title>
+<title>puberty — 3D Album Flipbook</title>
 <style>
   :root {
     --bg: #080a0f; --panel: #121622; --card: #191f2f;
@@ -164,6 +164,29 @@
     border: 1px solid var(--border); border-radius: 10px; padding: 9px 11px; font-size: 13px; font-family: inherit; outline: none;
   }
   textarea:focus { border-color: var(--gold); }
+  .voice-bar {
+    display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+    margin-top: 8px; padding: 8px 10px; border-radius: 10px;
+    background: #0c0f16; border: 1px solid var(--border);
+  }
+  .btn-voice {
+    background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%); color: #fff;
+    padding: 7px 12px; font-size: 12px; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .btn-voice.recording {
+    background: linear-gradient(135deg, #ef4444 0%, #b91c1c 100%);
+    animation: recPulse 1.1s ease-in-out infinite;
+  }
+  @keyframes recPulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(239,68,68,.55); }
+    50% { box-shadow: 0 0 0 7px rgba(239,68,68,0); }
+  }
+  .voice-timer { font-size: 12px; font-weight: 800; color: #fca5a5; font-variant-numeric: tabular-nums; }
+  .voice-preview {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap; width: 100%;
+    margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border);
+  }
+  .voice-preview audio { height: 32px; max-width: 100%; flex: 1; min-width: 160px; }
   .approve-card {
     display: flex; flex-direction: column; justify-content: space-between;
     background: linear-gradient(155deg, rgba(22,163,74,.14), rgba(18,22,34,.96));
@@ -193,7 +216,7 @@
   <div class="pin-wrap" id="pinGate">
     <div class="pin-card">
       <div class="brand-studio">Lakshu Trendz Cinematography</div>
-      <h2 style="margin:8px 0 6px;font-size:21px;">Puberty</h2>
+      <h2 style="margin:8px 0 6px;font-size:21px;">puberty</h2>
       <p style="margin:0;color:var(--muted);font-size:13px;">Enter your 4-digit PIN to open your 3D Flipbook.<br>உங்கள் 4-இலக்க PIN எண்ணை உள்ளிடவும்.</p>
       <form id="pinForm">
         <input id="pinInput" class="pin-inp" type="password" inputmode="numeric" maxlength="6" placeholder="••••" autocomplete="off" autofocus>
@@ -208,7 +231,7 @@
     <header>
       <div>
         <div class="brand-studio">Lakshu Trendz Cinematography</div>
-        <div class="brand-title">Puberty</div>
+        <div class="brand-title">puberty</div>
       </div>
       <div class="hdr-right">
         <span class="tag" id="sheetCountPill">Cover</span>
@@ -221,7 +244,7 @@
       <div class="book-arena" id="bookArena">
         <div class="album-cover" id="coverCard">
           <div class="cover-tag">Lakshu Trendz Cinematography</div>
-          <h1 class="cover-title" id="coverTitle">Puberty</h1>
+          <h1 class="cover-title" id="coverTitle">puberty</h1>
           <div class="cover-sub" id="coverSub"></div>
           <button type="button" class="cover-open-btn" id="coverActionBtn">Open Album ▶</button>
         </div>
@@ -273,9 +296,22 @@
             <span>1. Send Correction (திருத்தம்)</span>
             <span class="tag" id="cmtSheetTag">Cover</span>
           </div>
-          <textarea id="commentInput" maxlength="1000" placeholder="Example: Sheet 04 left photo change / இடது பக்க போட்டோ மாற்றவும்..."></textarea>
+          <textarea id="commentInput" maxlength="1000" placeholder="Type correction OR record a voice message below / டெக்ஸ்ட் அல்லது வாய்ஸ் மெசேஜ் அனுப்பலாம்..."></textarea>
+          <div class="voice-bar">
+            <button type="button" class="btn btn-voice" id="voiceRecBtn">🎙 Record Voice</button>
+            <span class="voice-timer hidden" id="voiceTimer">● 0:00</span>
+            <button type="button" class="btn btn-ghost" id="voiceFileBtn" title="Attach audio file">📁 Audio</button>
+            <input type="file" id="voiceFileInput" accept="audio/*" class="hidden">
+            <span id="voiceHint" style="font-size:11px;color:var(--muted);">வாய்ஸில் சொல்லலாம்</span>
+            <div class="voice-preview hidden" id="voicePreviewBox">
+              <audio id="voicePreviewAudio" controls preload="metadata"></audio>
+              <span class="tag" id="voiceDurTag">0:00</span>
+              <button type="button" class="btn btn-ghost" id="voiceDlBtn" title="Download voice file">⬇ Save</button>
+              <button type="button" class="btn btn-ghost" id="voiceClearBtn" title="Remove">✕</button>
+            </div>
+          </div>
           <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;gap:8px;flex-wrap:wrap;">
-            <span style="font-size:11px;color:var(--muted);">24/7 Cloud Link • Send text or voice note directly on WhatsApp!</span>
+            <span id="waHintLbl" style="font-size:11px;color:var(--muted);">Send text or voice correction directly to studio on WhatsApp!</span>
             <button type="button" class="btn btn-green" id="sendWaCmtBtn">💬 Send via WhatsApp</button>
           </div>
         </div>
@@ -323,15 +359,16 @@
   </div>
 
 <script>
-const CFG = {"slug": "puberty", "title": "Puberty", "studio": "Lakshu Trendz Cinematography", "pinHash": "ce73de80c7b8ab080467111cfdf2588d39b5df89ff6d42c5695da87b38386c8e", "allowScreenshot": false, "studioWhatsapp": "", "cover": {"has_cover": true, "front": "cover_front.jpg", "front_hash": "18d003c5b7d8", "back": "cover_back.jpg", "back_hash": "51bc0dac4b44"}, "sheets": [{"index": 1, "label": "Sheet 001", "file": "001.jpg", "hash": "1a41842206e0"}, {"index": 2, "label": "Sheet 002", "file": "002.jpg", "hash": "b2edddeedc53"}, {"index": 3, "label": "Sheet 003", "file": "003.jpg", "hash": "b97f156fe3dd"}, {"index": 4, "label": "Sheet 004", "file": "004.jpg", "hash": "ccf3428014f8"}, {"index": 5, "label": "Sheet 005", "file": "005.jpg", "hash": "543173ab78d4"}, {"index": 6, "label": "Sheet 006", "file": "006.jpg", "hash": "80e4f1c89277"}, {"index": 7, "label": "Sheet 007", "file": "007.jpg", "hash": "b3fe971f5e1d"}, {"index": 8, "label": "Sheet 008", "file": "008.jpg", "hash": "6ed19be4f18c"}, {"index": 9, "label": "Sheet 009", "file": "009.jpg", "hash": "c25c4db5d53f"}, {"index": 10, "label": "Sheet 010", "file": "010.jpg", "hash": "3fd0776cbd63"}, {"index": 11, "label": "Sheet 011", "file": "011.jpg", "hash": "27ac504e6220"}, {"index": 12, "label": "Sheet 012", "file": "012.jpg", "hash": "ed06f9863492"}, {"index": 13, "label": "Sheet 013", "file": "013.jpg", "hash": "ef3ca0a72b91"}, {"index": 14, "label": "Sheet 014", "file": "014.jpg", "hash": "6ae0667eed75"}, {"index": 15, "label": "Sheet 015", "file": "015.jpg", "hash": "4b964b08cd5f"}, {"index": 16, "label": "Sheet 016", "file": "016.jpg", "hash": "5acdafe03314"}, {"index": 17, "label": "Sheet 017", "file": "017.jpg", "hash": "b6f32e604cbb"}, {"index": 18, "label": "Sheet 018", "file": "018.jpg", "hash": "8afa2dd4a2fb"}, {"index": 19, "label": "Sheet 019", "file": "019.jpg", "hash": "4f2014b74bcf"}, {"index": 20, "label": "Sheet 020", "file": "020.jpg", "hash": "977c64e179af"}, {"index": 21, "label": "Sheet 021", "file": "021.jpg", "hash": "f6f0eb9a9444"}, {"index": 22, "label": "Sheet 022", "file": "022.jpg", "hash": "e8237a005859"}, {"index": 23, "label": "Sheet 023", "file": "023.jpg", "hash": "42d50f9f163f"}, {"index": 24, "label": "Sheet 024", "file": "024.jpg", "hash": "09826287e943"}, {"index": 25, "label": "Sheet 001", "file": "025.jpg", "hash": "4de1afd3a882"}, {"index": 26, "label": "Sheet 002", "file": "026.jpg", "hash": "06e20dc5f0f2"}, {"index": 27, "label": "Sheet 003", "file": "027.jpg", "hash": "5ff3ed4f8cf6"}, {"index": 28, "label": "Sheet 004", "file": "028.jpg", "hash": "c15b8221dc1a"}, {"index": 29, "label": "Sheet 005", "file": "029.jpg", "hash": "26402713bb27"}, {"index": 30, "label": "Sheet 006", "file": "030.jpg", "hash": "4b2a208bcf9c"}, {"index": 31, "label": "Sheet 007", "file": "031.jpg", "hash": "17e74d18653b"}, {"index": 32, "label": "Sheet 008", "file": "032.jpg", "hash": "0a9588c2a12f"}]};
+const CFG = {"slug": "puberty", "title": "puberty", "studio": "Lakshu Trendz Cinematography", "pinHash": "0c10f2fe10e308ff74820b2f15ecdc0df37dca87b5771dc6e42655971d837f04", "allowScreenshot": false, "studioWhatsapp": "", "cover": {"has_cover": false}, "sheets": [{"index": 1, "label": "Sheet 001", "file": "001.jpg", "hash": "89611b75b10c"}, {"index": 2, "label": "Sheet 002", "file": "002.jpg", "hash": "39386f5e675e"}, {"index": 3, "label": "Sheet 003", "file": "003.jpg", "hash": "652cc7cb3a85"}, {"index": 4, "label": "Sheet 004", "file": "004.jpg", "hash": "21f933192fb5"}, {"index": 5, "label": "Sheet 005", "file": "005.jpg", "hash": "96ec4a5e5dfb"}, {"index": 6, "label": "Sheet 006", "file": "006.jpg", "hash": "97699fd0777c"}, {"index": 7, "label": "Sheet 007", "file": "007.jpg", "hash": "2966083ac6cf"}, {"index": 8, "label": "Sheet 008", "file": "008.jpg", "hash": "0f047f7a07f4"}, {"index": 9, "label": "Sheet 009", "file": "009.jpg", "hash": "c4329549fb5c"}, {"index": 10, "label": "Sheet 010", "file": "010.jpg", "hash": "cdb7f21442b0"}, {"index": 11, "label": "Sheet 011", "file": "011.jpg", "hash": "4f091b0a7df8"}, {"index": 12, "label": "Sheet 012", "file": "012.jpg", "hash": "f9f450d50f35"}, {"index": 13, "label": "Sheet 013", "file": "013.jpg", "hash": "88ce1591c302"}, {"index": 14, "label": "Sheet 001", "file": "014.jpg", "hash": "8674084a33ca"}, {"index": 15, "label": "Sheet 002", "file": "015.jpg", "hash": "772963cc0b5b"}, {"index": 16, "label": "Sheet 003", "file": "016.jpg", "hash": "544aa467666e"}, {"index": 17, "label": "Sheet 004", "file": "017.jpg", "hash": "f410497234a8"}, {"index": 18, "label": "Sheet 005", "file": "018.jpg", "hash": "ed78823ed1a0"}]};
 const SESSION_KEY = "thaanvi_cloud_ok_" + CFG.slug;
 const SHEETS = CFG.sheets || [];
 let pos = 0, flipping = false;
 const imgCache = new Map();
 
+let micGuardActive = false;
 function shotsAllowed() { return !!CFG.allowScreenshot; }
 function triggerShield(ms = 1800) {
-  if (shotsAllowed()) return;
+  if (shotsAllowed() || micGuardActive) return;
   document.body.classList.add("privacy-blur");
   clearTimeout(triggerShield._t);
   if (ms > 0) triggerShield._t = setTimeout(() => document.body.classList.remove("privacy-blur"), ms);
@@ -596,9 +633,167 @@ function waOpen(msg) {
   const base = CFG.studioWhatsapp ? `https://wa.me/${CFG.studioWhatsapp}` : "https://wa.me/";
   window.open(`${base}?text=${encodeURIComponent(msg)}`, "_blank");
 }
-document.getElementById("sendWaCmtBtn").onclick = () => {
-  const txt = document.getElementById("commentInput").value.trim() || "(Sending voice / photo note next)";
-  waOpen(`Album Correction - ${CFG.title}\n${posLabel(pos)}: ${txt}`);
+
+// ---- Mobile & PC Voice Message Recorder (Zero-Server 24/7 Cloud!) ----
+let pendingVoice = null; // { blob, file, filename, duration }
+let pendingVoiceUrl = "";
+let mediaRec = null, recStream = null, recChunks = [], recStartMs = 0, recTimer = null;
+const vRecBtn = document.getElementById("voiceRecBtn");
+const vTimer = document.getElementById("voiceTimer");
+const vFileBtn = document.getElementById("voiceFileBtn");
+const vFileInp = document.getElementById("voiceFileInput");
+const vHint = document.getElementById("voiceHint");
+const vPrevBox = document.getElementById("voicePreviewBox");
+const vPrevAud = document.getElementById("voicePreviewAudio");
+const vDurTag = document.getElementById("voiceDurTag");
+const vDlBtn = document.getElementById("voiceDlBtn");
+const vClrBtn = document.getElementById("voiceClearBtn");
+const sendWaBtn = document.getElementById("sendWaCmtBtn");
+const waHintLbl = document.getElementById("waHintLbl");
+
+function fmtDur(sec) {
+  const s = Math.max(0, Math.round(Number(sec || 0)));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+function clearPendingVoice() {
+  pendingVoice = null;
+  if (pendingVoiceUrl) { try { URL.revokeObjectURL(pendingVoiceUrl); } catch (_) {} pendingVoiceUrl = ""; }
+  vPrevAud.removeAttribute("src"); vPrevAud.load();
+  vPrevBox.classList.add("hidden"); vDurTag.textContent = "0:00";
+  vHint.textContent = "வாய்ஸில் சொல்லலாம்";
+  vRecBtn.textContent = "🎙 Record Voice"; vRecBtn.classList.remove("recording");
+  vTimer.classList.add("hidden");
+  sendWaBtn.textContent = "💬 Send via WhatsApp";
+  vFileInp.value = "";
+}
+function setPendingVoice(blob, filename, durationSec) {
+  clearPendingVoice();
+  const file = new File([blob], filename, { type: blob.type || "audio/mp4" });
+  pendingVoice = { blob, file, filename, duration: Math.max(0, Math.round(Number(durationSec || 0))) };
+  pendingVoiceUrl = URL.createObjectURL(blob);
+  vPrevAud.src = pendingVoiceUrl;
+  vDurTag.textContent = fmtDur(pendingVoice.duration);
+  vPrevBox.classList.remove("hidden");
+  vHint.textContent = "✔ Voice ready! Send to studio";
+  vRecBtn.textContent = "↻ Re-record";
+  sendWaBtn.textContent = "💬 Send Voice on WhatsApp";
+  vPrevAud.onloadedmetadata = () => {
+    if (isFinite(vPrevAud.duration) && vPrevAud.duration > 0) {
+      pendingVoice.duration = Math.max(1, Math.round(vPrevAud.duration));
+      vDurTag.textContent = fmtDur(pendingVoice.duration);
+    }
+  };
+}
+function pickAudioMime() {
+  if (typeof MediaRecorder === "undefined") return "";
+  for (const m of ["audio/mp4", "audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/ogg"]) {
+    try { if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) return m; } catch (_) {}
+  }
+  return "";
+}
+function extForMime(m) {
+  const s = String(m || "").toLowerCase();
+  if (s.includes("mp4") || s.includes("m4a") || s.includes("aac")) return ".m4a";
+  if (s.includes("ogg")) return ".ogg";
+  if (s.includes("wav")) return ".wav";
+  if (s.includes("mpeg") || s.includes("mp3")) return ".mp3";
+  return ".webm";
+}
+function stopRecTracks() {
+  if (recTimer) { clearInterval(recTimer); recTimer = null; }
+  if (recStream) { try { recStream.getTracks().forEach((t) => t.stop()); } catch (_) {} recStream = null; }
+  vRecBtn.classList.remove("recording");
+  vTimer.classList.add("hidden");
+  setTimeout(() => { micGuardActive = false; }, 700);
+}
+function downloadVoiceFile(v) {
+  const a = document.createElement("a");
+  a.href = pendingVoiceUrl;
+  a.download = v.filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => a.remove(), 200);
+}
+
+vRecBtn.onclick = async () => {
+  if (mediaRec && mediaRec.state === "recording") {
+    mediaRec.stop();
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
+    vHint.textContent = "Mic unsupported — tap '📁 Audio'";
+    return;
+  }
+  try {
+    micGuardActive = true;
+    clearShield();
+    recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const mime = pickAudioMime();
+    recChunks = [];
+    mediaRec = mime ? new MediaRecorder(recStream, { mimeType: mime }) : new MediaRecorder(recStream);
+    const chosen = mediaRec.mimeType || mime || "audio/webm";
+    mediaRec.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) recChunks.push(ev.data); };
+    mediaRec.onstop = () => {
+      const durSec = Math.max(1, Math.round((Date.now() - recStartMs) / 1000));
+      stopRecTracks();
+      const blob = new Blob(recChunks, { type: chosen });
+      recChunks = [];
+      if (blob.size < 200) { vHint.textContent = "Too short — try again"; vRecBtn.textContent = "🎙 Record Voice"; return; }
+      const safeLbl = posLabel(pos).replace(/[^A-Za-z0-9]+/g, "_");
+      setPendingVoice(blob, `voice_${safeLbl}_${Date.now()}${extForMime(chosen)}`, durSec);
+    };
+    recStartMs = Date.now();
+    mediaRec.start(250);
+    vRecBtn.textContent = "⏹ Stop";
+    vRecBtn.classList.add("recording");
+    vTimer.textContent = "● 0:00";
+    vTimer.classList.remove("hidden");
+    vHint.textContent = "Listening... பேசவும்";
+    recTimer = setInterval(() => {
+      const sec = Math.floor((Date.now() - recStartMs) / 1000);
+      vTimer.textContent = `● ${fmtDur(sec)}`;
+      if (sec >= 180 && mediaRec && mediaRec.state === "recording") mediaRec.stop();
+    }, 300);
+  } catch (_) {
+    stopRecTracks();
+    vHint.textContent = "Mic blocked — tap '📁 Audio'";
+  }
+};
+vFileBtn.onclick = () => { micGuardActive = true; clearShield(); vFileInp.click(); setTimeout(() => { micGuardActive = false; }, 1200); };
+vFileInp.onchange = () => {
+  const f = vFileInp.files && vFileInp.files[0];
+  if (!f) return;
+  setPendingVoice(f, f.name || `voice_${Date.now()}.m4a`, 0);
+};
+vDlBtn.onclick = () => { if (pendingVoice) downloadVoiceFile(pendingVoice); };
+vClrBtn.onclick = clearPendingVoice;
+
+sendWaBtn.onclick = async () => {
+  if (mediaRec && mediaRec.state === "recording") {
+    vHint.textContent = "Tap '⏹ Stop' first";
+    return;
+  }
+  const lbl = posLabel(pos);
+  const txt = document.getElementById("commentInput").value.trim();
+  const bodyMsg = `Album Correction - ${CFG.title}\n${lbl}${txt ? ": " + txt : ""}${pendingVoice ? " (🎙 Voice " + fmtDur(pendingVoice.duration) + ")" : ""}`;
+  if (pendingVoice) {
+    // 1) Best experience on Android/iOS: native share sheet sends ACTUAL audio file to WhatsApp!
+    try {
+      if (navigator.canShare && navigator.canShare({ files: [pendingVoice.file] })) {
+        await navigator.share({ title: `${CFG.title} - ${lbl}`, text: bodyMsg, files: [pendingVoice.file] });
+        waHintLbl.textContent = "✔ Voice shared! Choose WhatsApp → Send";
+        return;
+      }
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+    }
+    // 2) PC / fallback: download audio file AND open pre-filled WhatsApp chat
+    downloadVoiceFile(pendingVoice);
+    waHintLbl.textContent = `✔ Saved ${pendingVoice.filename} — attach it in WhatsApp & send!`;
+    waOpen(bodyMsg);
+    return;
+  }
+  waOpen(bodyMsg || `Album Correction - ${CFG.title}\n${lbl}`);
 };
 document.getElementById("approveWaBtn").onclick = () => {
   waOpen(`✔ OK / Print Approved!\nAlbum: ${CFG.title} (${SHEETS.length} Sheets)`);
