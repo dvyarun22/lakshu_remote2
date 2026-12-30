@@ -241,6 +241,50 @@ class HomeScreen extends StatelessWidget {
             const SizedBox(height: 16),
           ],
 
+          // Owner-private 3D Album Flipbook Showcase (works offline even when PC is off!)
+          StudioCard(
+            highlightGold: true,
+            onTap: () => FlipbookShowcaseScreen.openFullScreen(context, ctrl),
+            child: Row(
+              children: [
+                Container(
+                  width: 46,
+                  height: 46,
+                  decoration: BoxDecoration(
+                    color: StudioColors.goldSoft,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: StudioColors.borderGold),
+                  ),
+                  child: const Icon(Icons.menu_book_rounded, color: StudioColors.goldBright, size: 25),
+                ),
+                const SizedBox(width: 12),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'MY 3D ALBUMS • SHOWCASE',
+                        style: TextStyle(
+                          color: StudioColors.goldBright,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 13.5,
+                          letterSpacing: 0.4,
+                        ),
+                      ),
+                      SizedBox(height: 2),
+                      Text(
+                        'Private 3D Flipbook • Straight 16:24 • Rotate 12:36 Full View',
+                        style: TextStyle(color: StudioColors.textSecondary, fontSize: 11.5),
+                      ),
+                    ],
+                  ),
+                ),
+                const Icon(Icons.chevron_right_rounded, color: StudioColors.goldBright),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+
           // Full-screen Mobile Manual AI Album launcher card
           StudioCard(
             highlightGold: true,

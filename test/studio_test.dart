@@ -478,7 +478,16 @@ void main() {
       await tester.pumpWidget(LakshuApp(controller: ctrl));
       await tester.pumpAndSettle();
 
-      // Preserved existing buttons must be present on HOME
+      // New owner-private 3D Album Showcase card must be prominently visible on HOME
+      expect(find.text('MY 3D ALBUMS • SHOWCASE'), findsOneWidget);
+
+      // Preserved existing buttons must be present on HOME (scroll in 600px test viewport)
+      await tester.scrollUntilVisible(
+        find.text('One-Click Album'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       expect(find.text('Auto PSD'), findsOneWidget);
       expect(find.text('Place in PS'), findsOneWidget);
       expect(find.text('Build All Sheets'), findsOneWidget);
