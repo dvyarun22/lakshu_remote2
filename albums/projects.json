@@ -1,0 +1,46 @@
+{
+  "updated_at": "2026-12-30T05:06:00Z",
+  "projects": {
+    "puberty-32s": {
+      "project_id": "puberty-32s",
+      "slug": "puberty-32s",
+      "title": "Puberty (32 Sheets + Cover)",
+      "sheet_count": 32,
+      "has_cover": true,
+      "pin_hash": "ce73de80c7b8ab080467111cfdf2588d39b5df89ff6d42c5695da87b38386c8e",
+      "active": true,
+      "cloud_url": "https://dvyarun22.github.io/lakshu_remote2/albums/puberty-32s/",
+      "normal_url": "",
+      "created_at": "2026-12-29T00:00:00Z",
+      "recovered_from_commit": "f1d70ce",
+      "closed_message": "This album preview has been stopped by Lakshu Trendz Cinematography. Contact the studio to reopen it."
+    },
+    "puberty-18s": {
+      "project_id": "puberty-18s",
+      "slug": "puberty-18s",
+      "title": "Puberty (18 Sheets)",
+      "sheet_count": 18,
+      "has_cover": false,
+      "pin_hash": "0c10f2fe10e308ff74820b2f15ecdc0df37dca87b5771dc6e42655971d837f04",
+      "active": true,
+      "cloud_url": "https://dvyarun22.github.io/lakshu_remote2/albums/puberty-18s/",
+      "normal_url": "",
+      "created_at": "2026-12-30T04:51:41Z",
+      "recovered_from_commit": "1d9a036",
+      "closed_message": "This album preview has been stopped by Lakshu Trendz Cinematography. Contact the studio to reopen it."
+    },
+    "puberty": {
+      "project_id": "puberty",
+      "slug": "puberty",
+      "title": "puberty (Legacy shared URL — switch to unique slug for new projects)",
+      "sheet_count": 18,
+      "has_cover": false,
+      "pin_hash": "0c10f2fe10e308ff74820b2f15ecdc0df37dca87b5771dc6e42655971d837f04",
+      "active": true,
+      "cloud_url": "https://dvyarun22.github.io/lakshu_remote2/albums/puberty/",
+      "normal_url": "",
+      "created_at": "2026-12-30T04:51:41Z",
+      "closed_message": "This album preview has been stopped by Lakshu Trendz Cinematography. Contact the studio to reopen it."
+    }
+  }
+}

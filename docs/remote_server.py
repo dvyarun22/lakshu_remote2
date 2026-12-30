@@ -47,6 +47,20 @@ from remote_security import (
 )
 from remote_voice import execute_action as execute_voice_command
 
+try:
+    from client_portal_publisher import FlipbookProjectManager
+except ImportError:
+    FlipbookProjectManager = None  # type: ignore[assignment]
+
+_FLIPBOOK_SLUG_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
+_FLIPBOOK_IMG_RE = re.compile(r"^[A-Za-z0-9_\-]+\.(jpg|jpeg|png|webp)$", re.IGNORECASE)
+_FLIPBOOK_MIME_TYPES: dict[str, str] = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
+
 PORT = DEFAULT_PORT
 
 _INSTANCE_LOCK = threading.Lock()
@@ -320,6 +334,44 @@ def _build_handler(
     port: int,
 ) -> type[BaseHTTPRequestHandler]:
     max_bytes = int(engine.cfg.get("max_request_bytes", 1024 * 1024))
+    albums_dir = (base_dir / "albums").resolve()
+    flipbook_mgr = (
+        FlipbookProjectManager(
+            base_dir,
+            normal_base_url=f"http://{detect_lan_ip()}:{port}",
+        )
+        if FlipbookProjectManager is not None
+        else None
+    )
+
+    def _read_flipbook_registry() -> dict[str, Any]:
+        if flipbook_mgr is not None:
+            return flipbook_mgr.load_registry()
+        reg_path = albums_dir / "projects.json"
+        if not reg_path.is_file():
+            return {"updated_at": "", "projects": {}}
+        try:
+            data = json.loads(reg_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("projects"), dict):
+                return data
+        except Exception:
+            pass
+        return {"updated_at": "", "projects": {}}
+
+    def _safe_flipbook_path(*parts: str) -> Path | None:
+        try:
+            candidate = albums_dir.joinpath(*parts).resolve()
+            candidate.relative_to(albums_dir)
+            return candidate
+        except (ValueError, OSError):
+            return None
+
+    def _flipbook_is_active(slug: str) -> tuple[bool, dict[str, Any] | None]:
+        reg = _read_flipbook_registry()
+        entry = (reg.get("projects") or {}).get(slug)
+        if isinstance(entry, dict) and entry.get("active") is False:
+            return False, entry
+        return True, entry if isinstance(entry, dict) else None
 
     class CommandCenterHandler(BaseHTTPRequestHandler):
         server_version = "ThaanviCommandCenter"
@@ -436,6 +488,54 @@ def _build_handler(
             if path == "/app.js":
                 return self._send_static("app.js", "application/javascript; charset=utf-8")
 
+            # Public multi-project 3D Flipbook "Normal Link" routes (PIN-gated client-side;
+            # server strictly enforces active/stopped state on /sheets/ and blocks path traversal)
+            if path == "/flipbook":
+                self.send_response(301)
+                self.send_header("Location", "/flipbook/")
+                self.end_headers()
+                return
+            if path in ("/flipbook/", "/flipbook/index.html"):
+                idx_file = _safe_flipbook_path("index.html")
+                if not idx_file or not idx_file.is_file():
+                    return self._send_json(404, {"status": "error", "error": "Flipbook portal index not found."})
+                return self._send_bytes(200, idx_file.read_bytes(), "text/html; charset=utf-8", no_cache=True)
+            if path == "/flipbook/projects.json":
+                return self._send_json(200, _read_flipbook_registry())
+
+            m_fb_noslash = re.fullmatch(r"/flipbook/([A-Za-z0-9_\-]+)", path)
+            if m_fb_noslash:
+                slug = m_fb_noslash.group(1)
+                self.send_response(301)
+                self.send_header("Location", f"/flipbook/{slug}/")
+                self.end_headers()
+                return
+
+            m_fb_page = re.fullmatch(r"/flipbook/([A-Za-z0-9_\-]+)/(?:index\.html)?", path)
+            if m_fb_page:
+                slug = m_fb_page.group(1)
+                if not _FLIPBOOK_SLUG_RE.fullmatch(slug):
+                    return self._send_json(400, {"status": "error", "error": "Invalid flipbook slug."})
+                idx_file = _safe_flipbook_path(slug, "index.html")
+                if not idx_file or not idx_file.is_file():
+                    return self._send_json(404, {"status": "error", "error": "Flipbook project not found."})
+                return self._send_bytes(200, idx_file.read_bytes(), "text/html; charset=utf-8", no_cache=True)
+
+            m_fb_sheet = re.fullmatch(r"/flipbook/([A-Za-z0-9_\-]+)/sheets/([^/]+)", path)
+            if m_fb_sheet:
+                slug, fname = m_fb_sheet.group(1), m_fb_sheet.group(2)
+                if not _FLIPBOOK_SLUG_RE.fullmatch(slug) or not _FLIPBOOK_IMG_RE.fullmatch(fname):
+                    return self._send_json(400, {"status": "error", "error": "Invalid flipbook sheet path."})
+                active, entry = _flipbook_is_active(slug)
+                if not active:
+                    msg = (entry or {}).get("closed_message") or "This album preview has been stopped by the studio."
+                    return self._send_json(403, {"status": "stopped", "error": msg})
+                img_file = _safe_flipbook_path(slug, "sheets", fname)
+                if not img_file or not img_file.is_file():
+                    return self._send_json(404, {"status": "error", "error": "Sheet image not found."})
+                mime = _FLIPBOOK_MIME_TYPES.get(img_file.suffix.lower(), "application/octet-stream")
+                return self._send_bytes(200, img_file.read_bytes(), mime, no_cache=True)
+
             # Every API / screen / job endpoint MUST authenticate via X-Token!
             if not self._require_auth():
                 return
@@ -451,6 +551,13 @@ def _build_handler(
 
             if path == "/api/projects":
                 return self._send_json(200, {"status": "ok", "projects": engine.list_projects()})
+
+            if path == "/api/flipbooks":
+                if flipbook_mgr is not None:
+                    projects = flipbook_mgr.list_projects()
+                else:
+                    projects = list((_read_flipbook_registry().get("projects") or {}).values())
+                return self._send_json(200, {"status": "ok", "projects": projects})
 
             if path == "/api/designs":
                 cat = (qs.get("category") or ["All"])[0]
@@ -718,6 +825,41 @@ def _build_handler(
                         "target_key": pc.target_key,
                         "reply_tamil": "இதை டெலீட் பண்ணலாமா? உறுதி பண்ணுங்க.",
                     })
+                if action_name.lower() in ("stop_flipbook", "open_flipbook", "create_flipbook_project"):
+                    if flipbook_mgr is None:
+                        return self._send_json(500, {
+                            "status": "error",
+                            "error": "client_portal_publisher.py not available alongside remote_server.py.",
+                        })
+                    act_low = action_name.lower()
+                    try:
+                        if act_low == "create_flipbook_project":
+                            title = str(params.get("title") or "").strip()
+                            if not title:
+                                return self._send_json(400, {"status": "error", "error": "title is required."})
+                            create_kw: dict[str, Any] = {
+                                "pin": str(params["pin"]) if params.get("pin") else None,
+                                "sheet_count": int(params.get("sheet_count") or 0),
+                                "has_cover": bool(params.get("has_cover", False)),
+                            }
+                            custom_msg = str(params.get("closed_message") or "").strip()
+                            if custom_msg:
+                                create_kw["closed_message"] = custom_msg
+                            proj = flipbook_mgr.create_new_project(title, **create_kw)
+                            logger.info("flipbook_create", f"slug={proj.get('slug')}")
+                            return self._send_json(200, {"status": "ok", "action": act_low, "project": proj})
+                        slug = str(params.get("slug") or params.get("project_id") or "").strip()
+                        if not slug:
+                            return self._send_json(400, {"status": "error", "error": "slug is required."})
+                        is_open = act_low == "open_flipbook"
+                        closed_msg = str(params.get("closed_message") or "").strip()
+                        proj = flipbook_mgr.set_project_active(slug, is_open, closed_message=closed_msg)
+                        logger.info("flipbook_toggle", f"slug={slug} active={is_open}")
+                        return self._send_json(200, {"status": "ok", "action": act_low, "project": proj})
+                    except KeyError as exc:
+                        return self._send_json(404, {"status": "error", "error": str(exc)})
+                    except ValueError as exc:
+                        return self._send_json(400, {"status": "error", "error": str(exc)})
                 res = engine.execute_action(action_name, params)
                 logger.info("remote_action", f"action={action_name} status={res.get('status')}")
                 return self._send_json(200 if res.get("status") == "ok" else 400, res)
