@@ -359,8 +359,53 @@
   </div>
 
 <script>
-const CFG = {"slug": "puberty", "title": "puberty", "studio": "Lakshu Trendz Cinematography", "pinHash": "0c10f2fe10e308ff74820b2f15ecdc0df37dca87b5771dc6e42655971d837f04", "allowScreenshot": false, "studioWhatsapp": "", "cover": {"has_cover": false}, "sheets": [{"index": 1, "label": "Sheet 001", "file": "001.jpg", "hash": "89611b75b10c"}, {"index": 2, "label": "Sheet 002", "file": "002.jpg", "hash": "39386f5e675e"}, {"index": 3, "label": "Sheet 003", "file": "003.jpg", "hash": "652cc7cb3a85"}, {"index": 4, "label": "Sheet 004", "file": "004.jpg", "hash": "21f933192fb5"}, {"index": 5, "label": "Sheet 005", "file": "005.jpg", "hash": "96ec4a5e5dfb"}, {"index": 6, "label": "Sheet 006", "file": "006.jpg", "hash": "97699fd0777c"}, {"index": 7, "label": "Sheet 007", "file": "007.jpg", "hash": "2966083ac6cf"}, {"index": 8, "label": "Sheet 008", "file": "008.jpg", "hash": "0f047f7a07f4"}, {"index": 9, "label": "Sheet 009", "file": "009.jpg", "hash": "c4329549fb5c"}, {"index": 10, "label": "Sheet 010", "file": "010.jpg", "hash": "cdb7f21442b0"}, {"index": 11, "label": "Sheet 011", "file": "011.jpg", "hash": "4f091b0a7df8"}, {"index": 12, "label": "Sheet 012", "file": "012.jpg", "hash": "f9f450d50f35"}, {"index": 13, "label": "Sheet 013", "file": "013.jpg", "hash": "88ce1591c302"}, {"index": 14, "label": "Sheet 001", "file": "014.jpg", "hash": "8674084a33ca"}, {"index": 15, "label": "Sheet 002", "file": "015.jpg", "hash": "772963cc0b5b"}, {"index": 16, "label": "Sheet 003", "file": "016.jpg", "hash": "544aa467666e"}, {"index": 17, "label": "Sheet 004", "file": "017.jpg", "hash": "f410497234a8"}, {"index": 18, "label": "Sheet 005", "file": "018.jpg", "hash": "ed78823ed1a0"}]};
+const CFG = {"slug": "puberty", "title": "puberty", "studio": "Lakshu Trendz Cinematography", "pinHash": "0c10f2fe10e308ff74820b2f15ecdc0df37dca87b5771dc6e42655971d837f04", "allowScreenshot": false, "studioWhatsapp": "", "cover": {"has_cover": false}, "sheets": [{"index": 1, "label": "Sheet 001", "file": "001.jpg", "hash": "89611b75b10c"}, {"index": 2, "label": "Sheet 002", "file": "002.jpg", "hash": "39386f5e675e"}, {"index": 3, "label": "Sheet 003", "file": "003.jpg", "hash": "652cc7cb3a85"}, {"index": 4, "label": "Sheet 004", "file": "004.jpg", "hash": "21f933192fb5"}, {"index": 5, "label": "Sheet 005", "file": "005.jpg", "hash": "96ec4a5e5dfb"}, {"index": 6, "label": "Sheet 006", "file": "006.jpg", "hash": "97699fd0777c"}, {"index": 7, "label": "Sheet 007", "file": "007.jpg", "hash": "2966083ac6cf"}, {"index": 8, "label": "Sheet 008", "file": "008.jpg", "hash": "0f047f7a07f4"}, {"index": 9, "label": "Sheet 009", "file": "009.jpg", "hash": "c4329549fb5c"}, {"index": 10, "label": "Sheet 010", "file": "010.jpg", "hash": "cdb7f21442b0"}, {"index": 11, "label": "Sheet 011", "file": "011.jpg", "hash": "4f091b0a7df8"}, {"index": 12, "label": "Sheet 012", "file": "012.jpg", "hash": "f9f450d50f35"}, {"index": 13, "label": "Sheet 013", "file": "013.jpg", "hash": "88ce1591c302"}, {"index": 14, "label": "Sheet 001", "file": "014.jpg", "hash": "8674084a33ca"}, {"index": 15, "label": "Sheet 002", "file": "015.jpg", "hash": "772963cc0b5b"}, {"index": 16, "label": "Sheet 003", "file": "016.jpg", "hash": "544aa467666e"}, {"index": 17, "label": "Sheet 004", "file": "017.jpg", "hash": "f410497234a8"}, {"index": 18, "label": "Sheet 005", "file": "018.jpg", "hash": "ed78823ed1a0"}], "projectId": "puberty"};
 const SESSION_KEY = "thaanvi_cloud_ok_" + CFG.slug;
+
+/* THAANVI Per-Project Permanent Stop/Active Gate */
+(function () {
+  var _projectStopped = false;
+  function _renderStoppedOverlay(msg) {
+    _projectStopped = true;
+    try { sessionStorage.removeItem(SESSION_KEY); } catch (_) {}
+    var appRoot = document.getElementById("appRoot");
+    if (appRoot) appRoot.classList.add("hidden");
+    var gate = document.getElementById("pinGate");
+    if (gate) {
+      gate.classList.remove("hidden");
+      gate.innerHTML =
+        '<div class="pin-card">' +
+        '<div class="brand-studio">' + (CFG.studio || "Lakshu Trendz Cinematography") + '</div>' +
+        '<div style="display:inline-block;margin:10px 0 8px;padding:6px 14px;border-radius:999px;background:rgba(239,68,68,.18);border:1px solid rgba(239,68,68,.55);color:#fca5a5;font-size:12px;font-weight:800;">LINK STOPPED • லிங்க் நிறுத்தப்பட்டுள்ளது</div>' +
+        '<h2 style="margin:6px 0 8px;font-size:20px;">' + (CFG.title || CFG.slug) + '</h2>' +
+        '<p style="margin:0;color:var(--muted);font-size:13px;line-height:1.5;">' +
+        (msg || "This album preview has been stopped by the studio. Please contact us to reopen it.") +
+        '</p></div>';
+    }
+  }
+  window.__thaanviCheckProjectActive = async function () {
+    if (_projectStopped) return false;
+    try {
+      var res = await fetch("../projects.json?t=" + Date.now(), { cache: "no-store" });
+      if (!res.ok) return true;
+      var reg = await res.json();
+      var entry = reg && reg.projects && reg.projects[CFG.slug];
+      if (entry && entry.active === false) {
+        _renderStoppedOverlay(entry.closed_message);
+        return false;
+      }
+      return true;
+    } catch (_) {
+      return true;
+    }
+  };
+  // Check immediately on load AND re-check whenever tab regains focus
+  window.__thaanviCheckProjectActive();
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) window.__thaanviCheckProjectActive();
+  });
+})();
+
 const SHEETS = CFG.sheets || [];
 let pos = 0, flipping = false;
 const imgCache = new Map();
@@ -403,6 +448,7 @@ function unlockUI() {
   paintPos(0);
 }
 document.getElementById("pinForm").addEventListener("submit", async (e) => {
+  if (window.__thaanviCheckProjectActive && !(await window.__thaanviCheckProjectActive())) return;
   e.preventDefault();
   const val = document.getElementById("pinInput").value.trim();
   const h = await sha256Hex(CFG.slug + "::" + val);
@@ -800,7 +846,7 @@ document.getElementById("approveWaBtn").onclick = () => {
 };
 
 try {
-  if (sessionStorage.getItem(SESSION_KEY) === CFG.pinHash) unlockUI();
+  if (sessionStorage.getItem(SESSION_KEY) === CFG.pinHash) { window.__thaanviCheckProjectActive().then(function (ok) { if (ok) unlockUI(); }); }
 } catch (_) {}
 </script>
 </body>

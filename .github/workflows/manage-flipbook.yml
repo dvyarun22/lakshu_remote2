@@ -1,0 +1,103 @@
+name: Manage 3D Flipbook Project
+
+on:
+  workflow_dispatch:
+    inputs:
+      slug:
+        description: 'Project slug/ID (e.g. puberty-32s or puberty-18s)'
+        required: true
+        type: string
+      action:
+        description: 'Action: stop, open, or delete_sheets'
+        required: true
+        default: 'stop'
+        type: choice
+        options:
+          - stop
+          - open
+          - delete_sheets
+      closed_message:
+        description: 'Optional message shown when stopped'
+        required: false
+        default: 'This album preview has been stopped by Lakshu Trendz Cinematography. Contact the studio to reopen it.'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  manage-project:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Update albums/projects.json for single project
+        env:
+          PROJ_SLUG: ${{ inputs.slug }}
+          PROJ_ACTION: ${{ inputs.action }}
+          CLOSED_MSG: ${{ inputs.closed_message }}
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, re, shutil
+          from pathlib import Path
+
+          slug = os.environ["PROJ_SLUG"].strip().strip("/")
+          action = os.environ["PROJ_ACTION"].strip().lower()
+          closed_msg = os.environ.get("CLOSED_MSG", "").strip()
+
+          if not re.fullmatch(r"[A-Za-z0-9_\-]+", slug):
+              raise SystemExit(f"Invalid project slug: {slug!r}")
+
+          reg_path = Path("albums/projects.json")
+          if reg_path.exists():
+              data = json.loads(reg_path.read_text(encoding="utf-8"))
+          else:
+              data = {"updated_at": "", "projects": {}}
+
+          projects = data.setdefault("projects", {})
+          entry = projects.get(slug) or {
+              "project_id": slug,
+              "slug": slug,
+              "title": slug,
+              "active": True,
+              "cloud_url": f"https://dvyarun22.github.io/lakshu_remote2/albums/{slug}/",
+              "normal_url": "",
+              "closed_message": closed_msg,
+          }
+
+          if action == "open":
+              entry["active"] = True
+          elif action == "stop":
+              entry["active"] = False
+              if closed_msg:
+                  entry["closed_message"] = closed_msg
+          elif action == "delete_sheets":
+              entry["active"] = False
+              if closed_msg:
+                  entry["closed_message"] = closed_msg
+              sheets_dir = Path("albums") / slug / "sheets"
+              if sheets_dir.is_dir():
+                  shutil.rmtree(sheets_dir)
+          else:
+              raise SystemExit(f"Unsupported action: {action!r}")
+
+          projects[slug] = entry
+          data["updated_at"] = datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+          reg_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          print(f"Project '{slug}' -> action='{action}' (active={entry['active']})")
+          print(f"URL: https://dvyarun22.github.io/lakshu_remote2/albums/{slug}/")
+          PY
+
+      - name: Commit and push change
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A albums/projects.json "albums/${{ inputs.slug }}" || true
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          git commit -m "Flipbook project '${{ inputs.slug }}' -> ${{ inputs.action }}"
+          git push origin main
