@@ -206,6 +206,113 @@ def _copy_text_clipboard(text: str) -> str | None:
     return old_text
 
 
+_VK_MAP: dict[str, int] = {
+    "ctrl": 0x11,
+    "shift": 0x10,
+    "alt": 0x12,
+    "win": 0x5B,
+    "enter": 0x0D,
+    "esc": 0x1B,
+    "tab": 0x09,
+    "space": 0x20,
+    "backspace": 0x08,
+    "delete": 0x2E,
+    "up": 0x26,
+    "down": 0x28,
+    "left": 0x25,
+    "right": 0x27,
+    "home": 0x24,
+    "end": 0x23,
+    "pageup": 0x21,
+    "pagedown": 0x22,
+    "-": 0xBD,
+    "=": 0xBB,
+    ",": 0xBC,
+    ".": 0xBE,
+    "[": 0xDB,
+    "]": 0xDD,
+    ";": 0xBA,
+    "'": 0xDE,
+    "/": 0xBF,
+    "\\": 0xDC,
+    **{f"f{i}": 0x6F + i for i in range(1, 13)},
+}
+_EXTENDED_KEYS: set[str] = {"win", "delete", "up", "down", "left", "right", "home", "end", "pageup", "pagedown"}
+
+
+def _try_pyautogui() -> Any:
+    try:
+        import pyautogui  # type: ignore
+        return pyautogui
+    except ImportError:
+        return None
+
+
+def _key_to_vk(key: str) -> int:
+    k = str(key or "").lower().strip()
+    if k in _VK_MAP:
+        return _VK_MAP[k]
+    if len(k) == 1 and k.isascii() and (k.isalpha() or k.isdigit()):
+        return ord(k.upper())
+    raise ValueError(f"Unsupported keyboard key for Windows fallback: {key!r}")
+
+
+def _win32_key_event(key: str, *, key_up: bool) -> None:
+    import ctypes
+    if os.name != "nt":
+        raise RuntimeError("pyautogui not installed on PC. Run: pip install pyautogui")
+    vk = _key_to_vk(key)
+    flags = 0x0001 if key.lower().strip() in _EXTENDED_KEYS else 0
+    if key_up:
+        flags |= 0x0002
+    ctypes.windll.user32.keybd_event(vk, 0, flags, 0)  # type: ignore[attr-defined]
+
+
+def _key_down(key: str) -> None:
+    pg = _try_pyautogui()
+    if pg is not None:
+        pg.keyDown(key)
+        return
+    _win32_key_event(key, key_up=False)
+
+
+def _key_up(key: str) -> None:
+    pg = _try_pyautogui()
+    if pg is not None:
+        pg.keyUp(key)
+        return
+    _win32_key_event(key, key_up=True)
+
+
+def _press_key(key: str) -> None:
+    pg = _try_pyautogui()
+    if pg is not None:
+        pg.press(key)
+        return
+    _win32_key_event(key, key_up=False)
+    time.sleep(0.02)
+    _win32_key_event(key, key_up=True)
+
+
+def _send_hotkey_combo(keys: list[str] | tuple[str, ...]) -> None:
+    pg = _try_pyautogui()
+    if pg is not None:
+        pg.hotkey(*keys)
+        return
+    held: list[str] = []
+    try:
+        for k in keys:
+            _win32_key_event(k, key_up=False)
+            held.append(k)
+            time.sleep(0.015)
+    finally:
+        for k in reversed(held):
+            try:
+                _win32_key_event(k, key_up=True)
+            except Exception:
+                pass
+
+
 def _handle_text_input(payload: dict[str, Any]) -> dict[str, Any]:
     """Pastes Tamil/English Unicode text into the currently focused PC input box."""
     raw_text = str(payload.get("text") or "").strip()
@@ -215,18 +322,16 @@ def _handle_text_input(payload: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Text exceeds maximum length (2000 characters).")
     press_enter = bool(payload.get("press_enter", False))
 
-    try:
-        import pyautogui  # type: ignore
-    except ImportError as exc:
-        raise RuntimeError("pyautogui not installed on PC. Run: pip install pyautogui pyperclip") from exc
+    if _try_pyautogui() is None and os.name != "nt":
+        raise RuntimeError("pyautogui not installed on PC. Run: pip install pyautogui pyperclip")
 
     with _TEXT_LOCK:
         old_clip = _copy_text_clipboard(raw_text)
         time.sleep(0.08)
-        pyautogui.hotkey("ctrl", "v")
+        _send_hotkey_combo(["ctrl", "v"])
         time.sleep(0.12)
         if press_enter:
-            pyautogui.press("enter")
+            _press_key("enter")
         if old_clip is not None:
             try:
                 time.sleep(0.18)
@@ -271,15 +376,10 @@ def _handle_extended_hotkey(payload: dict[str, Any]) -> dict[str, Any] | None:
     if not is_single and not is_combo:
         return None
 
-    try:
-        import pyautogui  # type: ignore
-    except ImportError as exc:
-        raise RuntimeError("pyautogui not installed on PC. Run: pip install pyautogui") from exc
-
     if is_single:
-        pyautogui.press(keys[0])
+        _press_key(keys[0])
     else:
-        pyautogui.hotkey(*keys)
+        _send_hotkey_combo(keys)
 
     combo_label = "+".join(k.upper() for k in keys)
     return {
@@ -594,15 +694,10 @@ def _build_handler(
                     }
 
                     if mods and op_type in ("tap", "click", "double_tap", "right_click"):
-                        try:
-                            import pyautogui  # type: ignore
-                        except ImportError as exc:
-                            raise RuntimeError("pyautogui not installed on PC. Run: pip install pyautogui") from exc
-
                         held: list[str] = []
                         try:
                             for m in mods:
-                                pyautogui.keyDown(m)
+                                _key_down(m)
                                 held.append(m)
                             time.sleep(0.03)
                             res = engine.touch.execute(clean_data)
@@ -610,7 +705,7 @@ def _build_handler(
                         finally:
                             for m in reversed(held):
                                 try:
-                                    pyautogui.keyUp(m)
+                                    _key_up(m)
                                 except Exception:
                                     pass
                         code = 200 if res.get("status") == "ok" else 423
