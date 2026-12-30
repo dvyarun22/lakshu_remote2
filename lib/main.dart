@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'screens/album_manager_screen.dart';
+import 'screens/flipbook_showcase_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/job_queue_screen.dart';
 import 'screens/live_screen_page.dart';
@@ -70,6 +71,7 @@ class _NavItemMeta {
 
 const List<_NavItemMeta> _allSections = [
   _NavItemMeta(StudioSection.home, 'HOME', 'Home', Icons.home_rounded),
+  _NavItemMeta(StudioSection.flipbooks, 'MY 3D ALBUMS', '3D Albums', Icons.menu_book_rounded),
   _NavItemMeta(StudioSection.manualAiAlbum, 'MANUAL AI ALBUM', 'AI Album', Icons.auto_awesome_mosaic),
   _NavItemMeta(StudioSection.voice, 'VOICE CONTROL', 'Voice', Icons.mic_rounded),
   _NavItemMeta(StudioSection.liveScreen, 'LIVE PC SCREEN', 'Screen', Icons.desktop_windows_rounded),
@@ -117,6 +119,7 @@ class _StudioShellState extends State<StudioShell> {
         return 1;
       case StudioSection.liveScreen:
         return 2;
+      case StudioSection.flipbooks:
       case StudioSection.manualAiAlbum:
       case StudioSection.albumManager:
       case StudioSection.photoBrowser:
@@ -138,6 +141,8 @@ class _StudioShellState extends State<StudioShell> {
     switch (section) {
       case StudioSection.home:
         return HomeScreen(ctrl: widget.ctrl);
+      case StudioSection.flipbooks:
+        return FlipbookShowcaseScreen(ctrl: widget.ctrl);
       case StudioSection.manualAiAlbum:
         return ManualAiAlbumScreen(ctrl: widget.ctrl);
       case StudioSection.voice:
@@ -165,7 +170,8 @@ class _StudioShellState extends State<StudioShell> {
   }
 
   bool _isStudioSubSection(StudioSection s) {
-    return s == StudioSection.manualAiAlbum ||
+    return s == StudioSection.flipbooks ||
+        s == StudioSection.manualAiAlbum ||
         s == StudioSection.albumManager ||
         s == StudioSection.photoBrowser ||
         s == StudioSection.psdBrowser ||
@@ -306,6 +312,7 @@ class _StudioShellState extends State<StudioShell> {
                   scrollDirection: Axis.horizontal,
                   child: Row(
                     children: [
+                      _studioTab(StudioSection.flipbooks, '3D Albums', Icons.menu_book_rounded),
                       _studioTab(StudioSection.manualAiAlbum, 'AI Album', Icons.auto_awesome_mosaic),
                       _studioTab(StudioSection.albumManager, 'Album', Icons.photo_album_outlined),
                       _studioTab(StudioSection.photoBrowser, 'Photos', Icons.photo_library_outlined),

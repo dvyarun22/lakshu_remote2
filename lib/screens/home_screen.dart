@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../services/studio_controller.dart';
 import '../theme/studio_theme.dart';
 import '../widgets/common_widgets.dart';
+import 'flipbook_showcase_screen.dart';
 import 'manual_ai_album_screen.dart';
 
 class HomeScreen extends StatelessWidget {
