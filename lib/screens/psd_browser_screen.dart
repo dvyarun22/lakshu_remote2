@@ -229,6 +229,16 @@ class _PsdBrowserScreenState extends State<PsdBrowserScreen> {
                   ),
                   onSelected: (v) => ctrl.setPlacementOptions(allowFallback: v),
                 ),
+                const SizedBox(width: 6),
+                FilterChip(
+                  label: const Text('Auto Finishing', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                  selected: ctrl.autoMoveToFinishing,
+                  selectedColor: StudioColors.success,
+                  labelStyle: TextStyle(
+                    color: ctrl.autoMoveToFinishing ? const Color(0xFF052014) : StudioColors.textPrimary,
+                  ),
+                  onSelected: (v) => ctrl.setPlacementOptions(moveToFinishing: v),
+                ),
                 const SizedBox(width: 8),
                 FilledButton.tonalIcon(
                   onPressed: selected == null || ctrl.isBusy('action_open_psd')

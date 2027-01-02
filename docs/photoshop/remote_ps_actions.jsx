@@ -1348,8 +1348,20 @@ function remotePlacePhotosIntoMasks(photoPaths, options) {
         app.displayDialogs = prevDialogs;
     }
 
+    // Optional standalone JSX move (Python remote_actions.py passes move_to_finishing_in_jsx=false
+    // because Python moves files atomically and updates PC app grids + moved_map itself).
+    var movedInJsx = 0;
+    if (opts.move_to_finishing_in_jsx === true && placedPaths.length > 0) {
+        for (var mp = 0; mp < placedPaths.length; mp++) {
+            if (rMoveFileToFinishing(placedPaths[mp])) movedInJsx++;
+        }
+    }
+
     var remaining = Math.max(0, frames.length - placedPaths.length);
     var msg = "Placed " + placedPaths.length + "/" + frames.length + " mask(s) [" + detectionMode + "] (" + remaining + " left empty).";
+    if (movedInJsx > 0) {
+        msg += " Moved " + movedInJsx + " to Finishing/.";
+    }
     if (skippedOrientation.length > 0) {
         msg += " Skipped " + skippedOrientation.length + " (orientation mismatch: " + skippedOrientation.join(", ") + ").";
     }
@@ -1363,6 +1375,7 @@ function remotePlacePhotosIntoMasks(photoPaths, options) {
         wanted: photoPaths.length,
         masks_found: frames.length,
         remaining_empty: remaining,
+        moved_to_finishing: movedInJsx,
         detection_mode: detectionMode,
         placed_paths: placedPaths,
         skipped_orientation: skippedOrientation,
@@ -1370,6 +1383,52 @@ function remotePlacePhotosIntoMasks(photoPaths, options) {
         message: msg,
         error: errText
     };
+}
+
+function rMoveFileToFinishing(srcPath) {
+    try {
+        var f = new File(String(srcPath || "").replace(/\\/g, "/"));
+        if (!f.exists) return false;
+        if (!/\.(jpg|jpeg|png|tif|tiff|webp)$/i.test(f.name)) return false;
+        var parentDir = f.parent;
+        if (!parentDir || !parentDir.exists) return false;
+        var parentLow = String(parentDir.name || "").toLowerCase();
+        if (parentLow === "finishing" || parentLow === "finished") return false;
+
+        var finFolder = null;
+        var entries = parentDir.getFiles();
+        for (var i = 0; i < entries.length; i++) {
+            if (entries[i] instanceof Folder) {
+                var nmLow = String(entries[i].name || "").toLowerCase();
+                if (nmLow === "finishing" || nmLow === "finished") {
+                    finFolder = entries[i];
+                    break;
+                }
+            }
+        }
+        if (!finFolder) {
+            finFolder = new Folder(parentDir.fsName + "/Finishing");
+            if (!finFolder.exists && !finFolder.create()) return false;
+        }
+
+        var baseName = f.name;
+        var dotIdx = baseName.lastIndexOf(".");
+        var stem = dotIdx > 0 ? baseName.substring(0, dotIdx) : baseName;
+        var ext = dotIdx > 0 ? baseName.substring(dotIdx) : "";
+        var destFile = new File(finFolder.fsName + "/" + baseName);
+        var n = 1;
+        while (destFile.exists && n < 500) {
+            destFile = new File(finFolder.fsName + "/" + stem + "_" + n + ext);
+            n++;
+        }
+        if (f.copy(destFile.fsName)) {
+            if (destFile.exists && destFile.length === f.length) {
+                try { f.remove(); } catch (eRm) {}
+                return true;
+            }
+        }
+    } catch (e) {}
+    return false;
 }
 
 function remoteSubjectCutout() {

@@ -713,6 +713,8 @@ class RemoteActionEngine:
         "open_design_library",
         "open_one_click_queue",
         "open_manual_auto",
+        "move_to_finishing",
+        "restore_from_finishing",
     })
 
     def __init__(
@@ -907,6 +909,177 @@ class RemoteActionEngine:
         if not self._is_within_roots(resolved, eff_roots):
             return ("", f"Path is outside permitted studio folders: {resolved} (add its parent folder in PC remote_config or open it in Studio).")
         return (resolved, "")
+
+    @staticmethod
+    def _find_or_create_finishing_dir(parent_dir: str) -> str:
+        """Reuse an existing Finishing/Finished subfolder inside parent_dir, or create Finishing."""
+        try:
+            for entry in os.listdir(parent_dir):
+                low = entry.lower()
+                if low in ("finishing", "finished"):
+                    cand = os.path.join(parent_dir, entry)
+                    if os.path.isdir(cand):
+                        return cand
+        except OSError:
+            pass
+        fin_dir = os.path.join(parent_dir, "Finishing")
+        os.makedirs(fin_dir, exist_ok=True)
+        return fin_dir
+
+    def _move_files_to_finishing(self, file_paths: list[str]) -> dict[str, Any]:
+        """Move each used photo into a 'Finishing' subfolder inside its OWN source folder.
+        Works for individual, group, traditional, candid, or any nested photo folder.
+        Never nests Finishing/Finishing and handles filename collisions safely.
+        """
+        moved: list[dict[str, str]] = []
+        moved_paths: list[str] = []
+        moved_map: dict[str, str] = {}
+        finishing_folders: list[str] = []
+        skipped: list[str] = []
+        errors: list[str] = []
+        seen_folders: set[str] = set()
+
+        for raw in file_paths:
+            fp = self._clean_path_str(raw)
+            if not fp or not os.path.isfile(fp):
+                skipped.append(f"Missing: {os.path.basename(fp) if fp else raw}")
+                continue
+            ext = os.path.splitext(fp)[1].lower()
+            if ext not in IMAGE_EXTS:
+                skipped.append(f"Skipped non-image: {os.path.basename(fp)}")
+                continue
+            parent_dir = os.path.dirname(fp)
+            if not parent_dir or not os.path.isdir(parent_dir):
+                skipped.append(f"No parent dir: {os.path.basename(fp)}")
+                continue
+            if os.path.basename(parent_dir).lower() in ("finishing", "finished"):
+                skipped.append(f"Already in Finishing: {os.path.basename(fp)}")
+                continue
+
+            try:
+                fin_dir = self._find_or_create_finishing_dir(parent_dir)
+                base_name = os.path.basename(fp)
+                stem, orig_ext = os.path.splitext(base_name)
+                dest = os.path.join(fin_dir, base_name)
+                counter = 1
+                while os.path.exists(dest) and counter < 1000:
+                    dest = os.path.join(fin_dir, f"{stem}_{counter}{orig_ext}")
+                    counter += 1
+
+                try:
+                    shutil.move(fp, dest)
+                except OSError:
+                    # Windows lock-safe fallback: copy -> verify size -> remove source
+                    shutil.copy2(fp, dest)
+                    if os.path.isfile(dest) and os.path.getsize(dest) == os.path.getsize(fp):
+                        os.remove(fp)
+                    else:
+                        raise
+
+                self._remember_dir(fin_dir)
+                moved.append({"src": fp, "dest": dest, "folder": fin_dir})
+                moved_paths.append(fp)
+                moved_map[fp] = dest
+                fnk = self._norm_abs(fin_dir)
+                if fnk not in seen_folders:
+                    seen_folders.add(fnk)
+                    finishing_folders.append(fin_dir)
+            except Exception as exc:
+                errors.append(f"{os.path.basename(fp)}: {exc}")
+
+        # Sync desktop Tkinter app lists & grids so moved photos vanish from active grids immediately
+        if moved_paths and self.app is not None:
+            moved_norm = {os.path.normcase(os.path.normpath(x)) for x in moved_paths}
+            dest_norm = {os.path.normcase(os.path.normpath(v)) for v in moved_map.values()}
+
+            def _sync_app_after_move() -> None:
+                used = getattr(self.app, "used_photos", None)
+                if isinstance(used, set):
+                    used.update(moved_norm)
+                    used.update(dest_norm)
+                for attr in ("trad_all_paths", "candid_all_paths"):
+                    lst = getattr(self.app, attr, None)
+                    if isinstance(lst, list):
+                        filtered = [
+                            item for item in lst
+                            if os.path.normcase(os.path.normpath(str(item))) not in moved_norm
+                        ]
+                        setattr(self.app, attr, filtered)
+                if hasattr(self.app, "_rebuild_split_grids"):
+                    try:
+                        self.app._rebuild_split_grids()
+                    except Exception:
+                        pass
+                if hasattr(self.app, "_autosave_now"):
+                    try:
+                        self.app._autosave_now()
+                    except Exception:
+                        pass
+
+            self._run_on_tk(_sync_app_after_move, wait_s=1.5)
+
+        return {
+            "moved": moved,
+            "moved_paths": moved_paths,
+            "moved_map": moved_map,
+            "moved_count": len(moved_paths),
+            "finishing_folders": finishing_folders,
+            "skipped": skipped,
+            "errors": errors,
+        }
+
+    def _restore_files_from_finishing(self, file_paths: list[str]) -> dict[str, Any]:
+        """Restore photo(s) from a Finishing/Finished subfolder back to their parent folder."""
+        restored: list[dict[str, str]] = []
+        errors: list[str] = []
+        roots = self.effective_permitted_roots()
+
+        for raw in file_paths:
+            resolved, rerr = self._resolve_permitted_file(raw, exts=IMAGE_EXTS, roots=roots)
+            if not resolved:
+                errors.append(rerr or str(raw))
+                continue
+            cur_dir = os.path.dirname(resolved)
+            if os.path.basename(cur_dir).lower() not in ("finishing", "finished"):
+                continue
+            parent_dir = os.path.dirname(cur_dir)
+            if not parent_dir or not os.path.isdir(parent_dir):
+                errors.append(f"Parent folder missing for {os.path.basename(resolved)}")
+                continue
+            try:
+                base_name = os.path.basename(resolved)
+                stem, orig_ext = os.path.splitext(base_name)
+                dest = os.path.join(parent_dir, base_name)
+                counter = 1
+                while os.path.exists(dest) and counter < 1000:
+                    dest = os.path.join(parent_dir, f"{stem}_{counter}{orig_ext}")
+                    counter += 1
+                shutil.move(resolved, dest)
+                restored.append({"src": resolved, "dest": dest})
+            except Exception as exc:
+                errors.append(f"{os.path.basename(resolved)}: {exc}")
+
+        if restored and self.app is not None:
+            def _sync_restore() -> None:
+                used = getattr(self.app, "used_photos", None)
+                if isinstance(used, set):
+                    for item in restored:
+                        used.discard(os.path.normcase(os.path.normpath(item["src"])))
+                        used.discard(os.path.normcase(os.path.normpath(item["dest"])))
+                if hasattr(self.app, "_rebuild_split_grids"):
+                    try:
+                        self.app._rebuild_split_grids()
+                    except Exception:
+                        pass
+                if hasattr(self.app, "_autosave_now"):
+                    try:
+                        self.app._autosave_now()
+                    except Exception:
+                        pass
+
+            self._run_on_tk(_sync_restore, wait_s=1.5)
+
+        return {"restored": restored, "restored_count": len(restored), "errors": errors}
 
     def _run_on_tk(self, fn: Callable[[], Any], wait_s: float = 5.0) -> tuple[bool, Any, str]:
         """Thread-safely execute fn on the Tkinter main thread via app._post(fn)."""
@@ -1158,6 +1331,7 @@ class RemoteActionEngine:
                 if not open_res.get("ok"):
                     return {"status": "error", "action": act, "error": f"Failed to open target PSD: {open_res.get('error') or 'unknown'}"}
 
+            move_to_finishing = bool(p.get("move_to_finishing", True))
             bridge_params = {
                 "photo_paths": safe_paths,
                 "photo_meta": photo_meta,
@@ -1173,6 +1347,7 @@ class RemoteActionEngine:
                 "keep_group_together": keep_group_together,
                 "use_selected_masks": use_selected_masks,
                 "allow_orientation_fallback": allow_orientation_fallback,
+                "move_to_finishing_in_jsx": False,
                 "album_mode": album_mode,
                 "fill_mode": str(p.get("fill_mode") or "selected_order"),
             }
@@ -1180,14 +1355,23 @@ class RemoteActionEngine:
                 bridge_params["psd_path"] = psd_path
 
             res = self.ps_bridge.run_action("place_photos", bridge_params)
-            # Only mark photos that Photoshop ACTUALLY placed (never hide orientation-skipped photos!)
+            # Only mark/move photos that Photoshop ACTUALLY placed (never touch orientation-skipped photos!)
             actual_placed = res.get("placed_paths")
             if isinstance(actual_placed, list):
                 used_to_mark = [str(x) for x in actual_placed if isinstance(x, str)]
             else:
                 used_to_mark = list(safe_paths) if res.get("ok") else []
 
-            if used_to_mark and self.app is not None:
+            move_info: dict[str, Any] = {
+                "moved_count": 0,
+                "moved_paths": [],
+                "moved_map": {},
+                "finishing_folders": [],
+                "errors": [],
+            }
+            if used_to_mark and move_to_finishing:
+                move_info = self._move_files_to_finishing(used_to_mark)
+            elif used_to_mark and self.app is not None:
                 def _mark_used() -> None:
                     used = getattr(self.app, "used_photos", None)
                     if isinstance(used, set):
@@ -1199,13 +1383,85 @@ class RemoteActionEngine:
                             except Exception:
                                 pass
                 self._run_on_tk(_mark_used, wait_s=1.5)
+
+            base_msg = str(res.get("message") or "")
+            moved_cnt = int(move_info.get("moved_count") or 0)
+            if moved_cnt > 0:
+                fin_note = f"Moved {moved_cnt} photo(s) to Finishing/."
+                base_msg = f"{base_msg} {fin_note}".strip() if base_msg else fin_note
+            if move_info.get("errors"):
+                err_note = f"Finishing move warning: {'; '.join(move_info['errors'][:2])}"
+                base_msg = f"{base_msg} ({err_note})".strip()
+
             return {
                 "status": "ok" if res.get("ok") else "error",
                 "action": act,
                 "placed_count": len(used_to_mark),
                 "placed_paths": used_to_mark,
                 "skipped_orientation": res.get("skipped_orientation") or [],
-                **{k: v for k, v in res.items() if k not in {"placed_paths", "skipped_orientation"}},
+                "moved_to_finishing": moved_cnt,
+                "moved_paths": move_info.get("moved_paths") or [],
+                "moved_map": move_info.get("moved_map") or {},
+                "finishing_folders": move_info.get("finishing_folders") or [],
+                "finishing_errors": move_info.get("errors") or [],
+                **{k: v for k, v in res.items() if k not in {"placed_paths", "skipped_orientation", "message"}},
+                "message": base_msg,
+            }
+
+        if act == "move_to_finishing":
+            raw_paths = p.get("photo_paths") or p.get("photos") or p.get("paths") or []
+            if not isinstance(raw_paths, list) or not raw_paths:
+                return {"status": "error", "action": act, "error": "photo_paths list required."}
+            roots = self.effective_permitted_roots()
+            photo_dirs: list[str] = []
+            if self.app is not None:
+                for attr in ("current_folder", "current_candid_folder"):
+                    d = str(getattr(self.app, attr, "") or "").strip()
+                    if d and os.path.isdir(d):
+                        photo_dirs.append(d)
+            resolved_list: list[str] = []
+            rej: list[str] = []
+            for x in raw_paths:
+                if not isinstance(x, str):
+                    continue
+                rx, rerr = self._resolve_permitted_file(x, search_dirs=photo_dirs, exts=IMAGE_EXTS, roots=roots)
+                if rx:
+                    resolved_list.append(rx)
+                else:
+                    rej.append(rerr or x)
+            if not resolved_list:
+                return {"status": "error", "action": act, "error": f"No valid permitted photo files found. {'; '.join(rej[:2])}".strip()}
+            mv = self._move_files_to_finishing(resolved_list)
+            ok = mv["moved_count"] > 0 or not mv["errors"]
+            return {
+                "status": "ok" if ok else "error",
+                "action": act,
+                "moved_to_finishing": mv["moved_count"],
+                "moved_paths": mv["moved_paths"],
+                "moved_map": mv["moved_map"],
+                "finishing_folders": mv["finishing_folders"],
+                "skipped": mv["skipped"],
+                "errors": mv["errors"],
+                "message": f"Moved {mv['moved_count']} photo(s) to Finishing/.",
+                "error": "; ".join(mv["errors"]),
+            }
+
+        if act == "restore_from_finishing":
+            raw_paths = p.get("photo_paths") or p.get("photos") or p.get("paths") or []
+            if isinstance(p.get("path"), str) and p["path"].strip():
+                raw_paths = [p["path"].strip()]
+            if not isinstance(raw_paths, list) or not raw_paths:
+                return {"status": "error", "action": act, "error": "photo_paths list required."}
+            rst = self._restore_files_from_finishing([str(x) for x in raw_paths if isinstance(x, str)])
+            ok = rst["restored_count"] > 0 or not rst["errors"]
+            return {
+                "status": "ok" if ok else "error",
+                "action": act,
+                "restored_count": rst["restored_count"],
+                "restored": rst["restored"],
+                "errors": rst["errors"],
+                "message": f"Restored {rst['restored_count']} photo(s) from Finishing/.",
+                "error": "; ".join(rst["errors"]),
             }
 
         if act == "open_folder":

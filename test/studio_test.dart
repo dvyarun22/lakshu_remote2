@@ -613,7 +613,64 @@ void main() {
       expect(params['use_selected_masks'], isTrue);
       expect(params['allow_orientation_fallback'], isTrue);
       expect(params['album_mode'], 'ai_album_2_manual');
+      expect(params['move_to_finishing'], isTrue);
       expect(ctrl.statusBanner.contains('manual_selected'), isTrue);
+    });
+
+    test('removes placed photos moved to Finishing/ and supports manual moveSelectedToFinishing', () async {
+      final actions = <Map<String, dynamic>>[];
+      final ctrl = StudioController(
+        storage: _MemoryStorage(),
+        api: StudioApiClient(
+          client: MockClient((req) async {
+            final body = jsonDecode(req.body) as Map<String, dynamic>;
+            actions.add(body);
+            if (body['action'] == 'place_photos') {
+              return http.Response(
+                jsonEncode({
+                  'status': 'ok',
+                  'placed_paths': [r'E:\Trad\1.JPG'],
+                  'moved_to_finishing': 1,
+                  'moved_paths': [r'E:\Trad\1.JPG'],
+                  'moved_map': {r'E:\Trad\1.JPG': r'E:\Trad\Finishing\1.JPG'},
+                }),
+                200,
+              );
+            }
+            if (body['action'] == 'move_to_finishing') {
+              return http.Response(
+                jsonEncode({
+                  'status': 'ok',
+                  'moved_to_finishing': 1,
+                  'moved_paths': [r'E:\Group\2.JPG'],
+                  'moved_map': {r'E:\Group\2.JPG': r'E:\Group\Finishing\2.JPG'},
+                }),
+                200,
+              );
+            }
+            return http.Response('{}', 200);
+          }),
+        ),
+        updater: UpdateService(client: MockClient((_) async => http.Response('{}', 404))),
+      );
+      ctrl.api.updateConfig(const ConnectionConfig(tailscaleIp: '100.91.181.8', port: 8765, token: '1234'));
+      final p1 = const PhotoItem(id: '1', filename: '1.JPG', path: r'E:\Trad\1.JPG', category: 'traditional');
+      final p2 = const PhotoItem(id: '2', filename: '2.JPG', path: r'E:\Group\2.JPG', category: 'traditional');
+      ctrl.photos = [p1, p2];
+
+      ctrl.togglePhotoSelection('1');
+      final okPlace = await ctrl.sendSelectedPhotosToPhotoshop();
+      expect(okPlace, isTrue);
+      expect(ctrl.photos.map((p) => p.id).toList(), ['2']);
+      expect(ctrl.statusBanner.contains('Finishing/'), isTrue);
+      expect(ctrl.movedToFinishingMap[r'e:/trad/1.jpg'], r'E:\Trad\Finishing\1.JPG');
+
+      ctrl.togglePhotoSelection('2');
+      final okMove = await ctrl.moveSelectedToFinishing();
+      expect(okMove, isTrue);
+      expect(ctrl.photos, isEmpty);
+      expect(ctrl.movedToFinishingMap[r'e:/group/2.jpg'], r'E:\Group\Finishing\2.JPG');
+      expect(actions.last['action'], 'move_to_finishing');
     });
   });
 

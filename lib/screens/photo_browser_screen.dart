@@ -459,6 +459,14 @@ class _PhotoBrowserScreenState extends State<PhotoBrowserScreen> {
                   child: Row(
                     children: [
                       OutlinedButton.icon(
+                        onPressed: ctrl.isBusy('action_move_to_finishing')
+                            ? null
+                            : () => ctrl.moveSelectedToFinishing(),
+                        icon: const Icon(Icons.drive_file_move_outlined, size: 16),
+                        label: const Text('→ Finishing'),
+                      ),
+                      const SizedBox(width: 6),
+                      OutlinedButton.icon(
                         onPressed: () => ctrl.selectSection(StudioSection.manualAiAlbum),
                         icon: const Icon(Icons.auto_awesome_mosaic, size: 16),
                         label: const Text('AI Album'),

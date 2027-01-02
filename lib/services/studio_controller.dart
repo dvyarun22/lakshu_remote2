@@ -109,6 +109,8 @@ class StudioController extends ChangeNotifier {
   bool allowOrientationFallback = false;
   bool useSelectedMasks = false;
   bool strictBlackRect = true;
+  bool autoMoveToFinishing = true;
+  final Map<String, String> movedToFinishingMap = {};
 
   // Job queue
   JobItem? currentJob;
@@ -844,11 +846,62 @@ class StudioController extends ChangeNotifier {
     bool? allowFallback,
     bool? selectedMasks,
     bool? strictBlack,
+    bool? moveToFinishing,
   }) {
     if (allowFallback != null) allowOrientationFallback = allowFallback;
     if (selectedMasks != null) useSelectedMasks = selectedMasks;
     if (strictBlack != null) strictBlackRect = strictBlack;
+    if (moveToFinishing != null) autoMoveToFinishing = moveToFinishing;
     notifyListeners();
+  }
+
+  Future<bool> moveSelectedToFinishing() async {
+    final ordered = List<PhotoItem>.from(_selectedPhotosOrdered);
+    final refs = ordered.map((p) => p.path).toList();
+    if (refs.isEmpty) {
+      setBanner('Select at least one photo first.', error: true);
+      return false;
+    }
+    lastActionResult = const {};
+    final ok = await runStudioAction(
+      action: 'move_to_finishing',
+      label: 'Move ${refs.length} to Finishing/',
+      params: {'photo_paths': refs, 'photos': refs},
+    );
+    if (ok) {
+      final rawMap = lastActionResult['moved_map'];
+      final rawMoved = lastActionResult['moved_paths'];
+      final movedSet = <String>{};
+      if (rawMap is Map) {
+        for (final entry in rawMap.entries) {
+          final k = entry.key.toString().replaceAll('\\', '/').toLowerCase();
+          movedToFinishingMap[k] = entry.value.toString();
+          movedSet.add(k);
+        }
+      }
+      if (rawMoved is List) {
+        for (final m in rawMoved) {
+          movedSet.add(m.toString().replaceAll('\\', '/').toLowerCase());
+        }
+      }
+      if (movedSet.isEmpty) {
+        for (final p in ordered) {
+          movedSet.add(p.path.replaceAll('\\', '/').toLowerCase());
+        }
+      }
+      photos = photos.where((p) => !movedSet.contains(p.path.replaceAll('\\', '/').toLowerCase())).toList();
+      for (final p in ordered) {
+        if (movedSet.contains(p.path.replaceAll('\\', '/').toLowerCase())) {
+          hiddenUsedPhotoKeys.add(_photoHiddenKey(p));
+        }
+      }
+      await storage.saveHiddenPhotoPaths(hiddenUsedPhotoKeys);
+      selectedPhotoIds.clear();
+      _selectedPhotosOrdered.clear();
+      setBanner('Moved ${movedSet.length} photo(s) to Finishing/ subfolder.', success: true);
+      notifyListeners();
+    }
+    return ok;
   }
 
   Future<bool> openManualAiAlbumOnPc() {
@@ -1045,6 +1098,7 @@ class StudioController extends ChangeNotifier {
         'use_selected_masks': useManualMasks,
         'candid_big_frame': candidBigFrame,
         'keep_group_together': true,
+        'move_to_finishing': autoMoveToFinishing,
         'exclude_non_frame_layers': true,
         'album_mode': albumMode,
         'fill_mode': useManualMasks ? 'manual_selected' : 'selected_order',
@@ -1064,15 +1118,32 @@ class StudioController extends ChangeNotifier {
     );
 
     if (ok) {
-      // ONLY hide photos that Photoshop ACTUALLY placed (never hide skipped orientation mismatches!).
+      // ONLY hide/move photos that Photoshop ACTUALLY placed (never touch skipped orientation mismatches!).
       final rawPlaced = lastActionResult['placed_paths'];
       final skippedRaw = lastActionResult['skipped_orientation'];
       final skippedList = skippedRaw is List ? skippedRaw.map((e) => e.toString()).toList() : const <String>[];
       final modeUsed = (lastActionResult['detection_mode'] ?? '').toString();
+      final rawMovedMap = lastActionResult['moved_map'];
+      final rawMovedPaths = lastActionResult['moved_paths'];
+      final movedCountRaw = lastActionResult['moved_to_finishing'];
 
       final Set<String>? placedNormSet = rawPlaced is List
           ? rawPlaced.map((e) => e.toString().replaceAll('\\', '/').toLowerCase()).toSet()
           : null;
+
+      final movedNormSet = <String>{};
+      if (rawMovedMap is Map) {
+        for (final entry in rawMovedMap.entries) {
+          final k = entry.key.toString().replaceAll('\\', '/').toLowerCase();
+          movedToFinishingMap[k] = entry.value.toString();
+          movedNormSet.add(k);
+        }
+      }
+      if (rawMovedPaths is List) {
+        for (final mp in rawMovedPaths) {
+          movedNormSet.add(mp.toString().replaceAll('\\', '/').toLowerCase());
+        }
+      }
 
       int hiddenNow = 0;
       for (final p in ordered) {
@@ -1086,20 +1157,28 @@ class StudioController extends ChangeNotifier {
           hiddenNow++;
         }
       }
+      // Remove files already physically moved into Finishing/ so thumbnails never 404
+      if (movedNormSet.isNotEmpty) {
+        photos = photos.where((p) => !movedNormSet.contains(p.path.replaceAll('\\', '/').toLowerCase())).toList();
+      }
       await storage.saveHiddenPhotoPaths(hiddenUsedPhotoKeys);
       selectedPhotoIds.clear();
       _selectedPhotosOrdered.clear();
 
+      final movedCnt = movedCountRaw is num
+          ? movedCountRaw.toInt()
+          : movedNormSet.length;
       final modeTag = modeUsed.isNotEmpty ? ' [$modeUsed]' : '';
+      final finishTag = movedCnt > 0 ? ' • Moved $movedCnt to Finishing/' : '';
       if (skippedList.isNotEmpty) {
         setBanner(
-          'Placed $hiddenNow photo(s)$modeTag • Skipped ${skippedList.length} (orientation mismatch: ${skippedList.join(", ")}).',
+          'Placed $hiddenNow photo(s)$modeTag$finishTag • Skipped ${skippedList.length} (orientation mismatch: ${skippedList.join(", ")}).',
           error: hiddenNow == 0,
           success: hiddenNow > 0,
         );
       } else {
         setBanner(
-          'Placed $hiddenNow photo(s)$modeTag${psd != null ? " into ${psd.filename}" : ""} & moved to Hidden.',
+          'Placed $hiddenNow photo(s)$modeTag${psd != null ? " into ${psd.filename}" : ""}$finishTag.',
           success: true,
         );
       }
