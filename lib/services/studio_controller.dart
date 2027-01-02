@@ -11,6 +11,7 @@ import '../services/voice_service.dart';
 
 enum StudioSection {
   home,
+  flipbooks,
   manualAiAlbum,
   voice,
   liveScreen,

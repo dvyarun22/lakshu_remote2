@@ -6,8 +6,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:lakshu_remote/main.dart';
+import 'package:lakshu_remote/models/flipbook_models.dart';
 import 'package:lakshu_remote/models/studio_models.dart';
+import 'package:lakshu_remote/screens/flipbook_showcase_screen.dart';
 import 'package:lakshu_remote/services/api_client.dart';
+import 'package:lakshu_remote/services/flipbook_service.dart';
 import 'package:lakshu_remote/services/screen_coords.dart';
 import 'package:lakshu_remote/services/storage_service.dart';
 import 'package:lakshu_remote/services/studio_controller.dart';
@@ -475,7 +478,16 @@ void main() {
       await tester.pumpWidget(LakshuApp(controller: ctrl));
       await tester.pumpAndSettle();
 
-      // Preserved existing buttons must be present on HOME
+      // New owner-private 3D Album Showcase card must be prominently visible on HOME
+      expect(find.text('MY 3D ALBUMS • SHOWCASE'), findsOneWidget);
+
+      // Preserved existing buttons must be present on HOME (scroll in 600px test viewport)
+      await tester.scrollUntilVisible(
+        find.text('One-Click Album'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       expect(find.text('Auto PSD'), findsOneWidget);
       expect(find.text('Place in PS'), findsOneWidget);
       expect(find.text('Build All Sheets'), findsOneWidget);
@@ -522,6 +534,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('PHOTOSHOP CONTROL'), findsOneWidget);
 
+      await tester.ensureVisible(find.text('Jobs'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Jobs'));
       await tester.pumpAndSettle();
       expect(find.text('JOB QUEUE'), findsWidgets);
@@ -600,6 +614,101 @@ void main() {
       expect(params['allow_orientation_fallback'], isTrue);
       expect(params['album_mode'], 'ai_album_2_manual');
       expect(ctrl.statusBanner.contains('manual_selected'), isTrue);
+    });
+  });
+
+  group('Private 3D Album Flipbook Showcase', () {
+    test('parses albums/projects.json including stopped projects for owner view', () {
+      const sampleJson = '''
+      {
+        "projects": {
+          "puberty-32s": {
+            "slug": "puberty-32s",
+            "title": "Puberty (32 Sheets)",
+            "sheet_count": 32,
+            "has_cover": true,
+            "active": true
+          },
+          "wedding-stopped": {
+            "slug": "wedding-stopped",
+            "title": "Wedding Sample",
+            "sheet_count": 20,
+            "has_cover": false,
+            "active": false
+          }
+        }
+      }
+      ''';
+      final list = FlipbookService.parseProjectsRegistryJson(sampleJson);
+      expect(list.length, 2);
+      expect(list[0].slug, 'puberty-32s');
+      expect(list[0].hasCover, isTrue);
+      expect(list[1].active, isFalse);
+      expect(list[1].sheetCount, 20);
+    });
+
+    test('parses CFG manifest from published album index.html', () {
+      const sampleHtml = '''
+      <script>
+      const CFG = {"slug": "puberty", "title": "Puberty Showcase", "studio": "Lakshu Trendz", "cover": {"has_cover": true, "front": "cover_front.jpg", "back": "cover_back.jpg", "front_hash": "aaa", "back_hash": "bbb"}, "sheets": [{"index": 1, "label": "Sheet 001", "file": "001.jpg", "hash": "111"}, {"index": 2, "label": "Sheet 002", "file": "002.jpg", "hash": "222"}]};
+      </script>
+      ''';
+      final p = FlipbookService.parseFlipbookHtmlManifest(
+        sampleHtml,
+        slug: 'puberty',
+        sheetsBaseUrl: 'https://example.com/albums/puberty/sheets',
+      );
+      expect(p, isNotNull);
+      expect(p!.title, 'Puberty Showcase');
+      expect(p.sheets.length, 2);
+      expect(p.hasCover, isTrue);
+      expect(p.coverFrontUrl.contains('cover_front.jpg?v=aaa'), isTrue);
+      expect(p.sheets.first.remoteUrl, 'https://example.com/albums/puberty/sheets/001.jpg?v=111');
+    });
+
+    test('auto orientation maps straight (portrait) to 16:24 and horizontal (landscape) to 12:36', () {
+      expect(FlipbookProject.isRatio16x24(mode: FlipbookViewMode.auto, isLandscapeDevice: false), isTrue);
+      expect(FlipbookProject.isRatio16x24(mode: FlipbookViewMode.auto, isLandscapeDevice: true), isFalse);
+      expect(FlipbookProject.isRatio16x24(mode: FlipbookViewMode.ratio16x24, isLandscapeDevice: true), isTrue);
+      expect(FlipbookProject.isRatio16x24(mode: FlipbookViewMode.ratio12x36, isLandscapeDevice: false), isFalse);
+    });
+
+    testWidgets('FlipbookViewerPage shows 16:24 in portrait, 12:36 in landscape, and flips pages', (tester) async {
+      final project = const FlipbookProject(
+        slug: 'sample-album',
+        title: 'Sample Wedding',
+        studio: 'Lakshu Trendz',
+        hasCover: false,
+        sheets: [
+          FlipbookSheet(index: 1, label: 'Sheet 001', file: '001.jpg'),
+          FlipbookSheet(index: 2, label: 'Sheet 002', file: '002.jpg'),
+        ],
+        manifestLoaded: true,
+      );
+
+      // Straight (portrait) -> 16:24 with half-page slicing (Front + 2*2 + Back = 6 pages)
+      tester.view.physicalSize = const Size(420, 880);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(MaterialApp(home: FlipbookViewerPage(project: project)));
+      await tester.pumpAndSettle();
+      expect(find.text('Sample Wedding'), findsWidgets);
+      expect(find.text('AUTO 16:24'), findsOneWidget);
+      expect(find.textContaining('1 / 6'), findsOneWidget);
+
+      // Tap Next Page chevron -> flips smoothly to Sheet 001 Left Page
+      await tester.tap(find.byIcon(Icons.chevron_right_rounded));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.textContaining('2 / 6'), findsOneWidget);
+
+      // Rotate horizontal (landscape) -> 12:36 full spread (Front + 2 + Back = 4 pages)
+      tester.view.physicalSize = const Size(880, 420);
+      await tester.pumpAndSettle();
+      expect(find.text('AUTO 12:36'), findsOneWidget);
+      expect(find.textContaining('/ 4'), findsOneWidget);
     });
   });
 }

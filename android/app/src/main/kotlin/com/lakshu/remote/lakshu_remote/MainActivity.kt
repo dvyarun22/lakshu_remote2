@@ -19,6 +19,7 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getCacheDir" -> result.success(cacheDir.absolutePath)
+                    "getFilesDir" -> result.success(filesDir.absolutePath)
                     "canRequestInstall" -> {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                             result.success(packageManager.canRequestPackageInstalls())
